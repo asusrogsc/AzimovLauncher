@@ -41,6 +41,7 @@ const (
 	hotSite
 	hotVote
 	hotRegister
+	hotDiscord
 	hotMin
 	hotClose
 	hotMain
@@ -184,6 +185,9 @@ func (u *UI) draw(g *gfx) {
 		g.text(l.label, fTitle, 14, fontRegular, r, col, textOpt{align: alignCenter, valign: alignCenter})
 		u.addHot(l.id, r)
 		x -= 30
+	}
+	if u.eng.DiscordURL() != "" {
+		u.drawDiscord(g, x)
 	}
 	ver := "Launcher " + AppVersion
 	if s.Manifest != nil && s.Manifest.Version != "" {
@@ -398,6 +402,10 @@ func (u *UI) click(id hotID) {
 		openURL(u.eng.VoteURL())
 	case hotRegister:
 		openURL(u.eng.RegisterURL())
+	case hotDiscord:
+		if url := u.eng.DiscordURL(); url != "" {
+			openURL(url)
+		}
 	case hotChange:
 		if dir := browseFolder(u.hwnd, "Choisis le dossier d'installation d'Azimov Online (ou ton client Cataclysm 4.3.4 existant) :"); dir != "" {
 			u.eng.SetGameDir(dir)
@@ -537,4 +545,27 @@ func createWindow(u *UI) bool {
 	pSetForegroundWindow.Call(hwnd)
 	pSetTimer.Call(hwnd, 1, 250, 0) // rafraîchit le statut / les actualités
 	return true
+}
+
+// Bouton « DISCORD » (pastille violette + bulle de discussion dessinée), placé à gauche des liens du haut.
+// right = bord droit disponible.
+func (u *UI) drawDiscord(g *gfx, right float32) {
+	const label = "DISCORD"
+	tw := g.measure(label, fTitle, 14, fontRegular)
+	w := 14 + 22 + 8 + tw + 14
+	r := rectF{right - w + 8, 10, w, 32}
+	bg := u.hoverCol(hotDiscord, 0xE65865F2, 0xFF7983F5)
+	g.fillRound(r, 16, bg)
+	g.strokeRound(r, 16, 0x66FFFFFF, 1)
+
+	// icône : bulle de discussion blanche avec trois points
+	ix, iy := r.X+14, r.Y+7
+	g.fillRound(rectF{ix, iy, 22, 15}, 5, colWhite)
+	g.polygon([]float32{ix + 4, iy + 13, ix + 11, iy + 13, ix + 3, iy + 19}, colWhite)
+	for i := 0; i < 3; i++ {
+		g.circle(ix+6+float32(i)*5, iy+7.5, 1.7, 0xFF5865F2)
+	}
+
+	g.text(label, fTitle, 14, fontRegular, rectF{ix + 30, r.Y, tw + 4, r.H}, colWhite, textOpt{valign: alignCenter})
+	u.addHot(hotDiscord, r)
 }

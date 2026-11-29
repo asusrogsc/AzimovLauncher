@@ -190,6 +190,20 @@ func (x *gfx) diamond(cx, cy, r float32, fill, stroke uint32) {
 	pGdipDeletePath.Call(p)
 }
 
+// Polygone plein (points x1, y1, x2, y2, …).
+func (x *gfx) polygon(pts []float32, argb uint32) {
+	if len(pts) < 6 {
+		return
+	}
+	var path uintptr
+	pGdipCreatePath.Call(0, uintptr(unsafe.Pointer(&path)))
+	pGdipAddPathPolygon.Call(path, uintptr(unsafe.Pointer(&pts[0])), uintptr(len(pts)/2))
+	b := solid(argb)
+	pGdipFillPath.Call(x.g, b, path)
+	pGdipDeleteBrush.Call(b)
+	pGdipDeletePath.Call(path)
+}
+
 func (x *gfx) line(x1, y1, x2, y2 float32, argb uint32, width float32) {
 	var pen uintptr
 	pGdipCreatePen1.Call(uintptr(argb), f32(width), unitPixel, uintptr(unsafe.Pointer(&pen)))

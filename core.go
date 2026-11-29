@@ -25,7 +25,7 @@ import (
 )
 
 // Version du launcher : doit suivre $LAUNCHER_VERSION de generer_manifest.php.
-const AppVersion = "1.1.0"
+const AppVersion = "1.2.0"
 
 // Adresses par défaut (modifiables avec launcher.ini à côté de l'exe).
 var (
@@ -34,6 +34,7 @@ var (
 	SiteURL     = "http://163.172.102.172/"
 	VoteURL     = "" // vide = SiteURL + "voter.php" (ou le champ « vote » de api.php)
 	RegisterURL = "" // vide = SiteURL + "inscription.php" (ou le champ « register » de api.php)
+	DiscordURL  = "https://discord.gg/hYSxUaxaxN" // launcher.ini discord= le remplace ; le champ « discord » de api.php sert si celui-ci est vide
 )
 
 const (
@@ -87,6 +88,7 @@ type ServerInfo struct {
 	Site      string     `json:"site"`
 	Register  string     `json:"register"`
 	Vote      string     `json:"vote"`
+	Discord   string     `json:"discord"`
 	News      []NewsItem `json:"news"`
 }
 
@@ -184,7 +186,7 @@ func exeDir() string {
 	return filepath.Dir(exe)
 }
 
-// launcher.ini (facultatif, à côté de l'exe) : manifest=, api=, site=, vote=, register=
+// launcher.ini (facultatif, à côté de l'exe) : manifest=, api=, site=, vote=, register=, discord=
 func loadIni() {
 	f, err := os.Open(filepath.Join(exeDir(), "launcher.ini"))
 	if err != nil {
@@ -213,6 +215,8 @@ func loadIni() {
 			VoteURL = v
 		case "register":
 			RegisterURL = v
+		case "discord":
+			DiscordURL = v
 		}
 	}
 }
@@ -377,6 +381,19 @@ func (e *Engine) RegisterURL() string {
 		return e.server.Register
 	}
 	return strings.TrimRight(SiteURL, "/") + "/inscription.php"
+}
+
+// Lien d'invitation Discord : launcher.ini > champ « discord » de api.php ; "" = pas de bouton.
+func (e *Engine) DiscordURL() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if DiscordURL != "" {
+		return DiscordURL
+	}
+	if e.server != nil {
+		return e.server.Discord
+	}
+	return ""
 }
 
 func (e *Engine) SiteURL() string {
