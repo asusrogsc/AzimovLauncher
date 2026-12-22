@@ -260,7 +260,8 @@ func gameFiles(files []FileEntry) []FileEntry {
 	return out
 }
 
-// Règle le portail et la langue, puis lance le jeu.
+// Règle le portail et la langue, puis montre le lanceur Retail au joueur, qui le démarre lui-même :
+// lancé par un autre programme, il ne démarre pas le jeu (il contrôle son processus parent).
 func launchRetail(dir string, m *Manifest, clearCache bool) error {
 	if m.Portal == "" || m.Exe == "" {
 		return errors.New("manifeste Retail incomplet (portal ou exe)")
@@ -283,5 +284,5 @@ func launchRetail(dir string, m *Manifest, clearCache bool) error {
 	if clearCache {
 		os.RemoveAll(filepath.Join(game, "Cache"))
 	}
-	return startConsoleApp(exe, game)
+	return showInFolder(filepath.Clean(exe))
 }

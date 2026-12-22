@@ -3,6 +3,7 @@ package main
 
 import (
 	"fmt"
+	"path"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -57,21 +58,22 @@ type hot struct {
 }
 
 type UI struct {
-	hwnd     uintptr
-	scale    float32
-	eng      *Engine   // jeu affiché
-	engs     []*Engine // un moteur par jeu, dans l'ordre des onglets
-	bgImg    uintptr
-	logoImg  uintptr
-	bgCache  uintptr // fond déjà mis à l'échelle (taille fenêtre)
-	bgW, bgH int
-	fonts    uintptr
-	fam      map[string]uintptr
-	fcache   map[string]uintptr
-	hots     []hot
-	hover    hotID
-	pressed  hotID
-	tracking bool
+	hwnd       uintptr
+	scale      float32
+	eng        *Engine   // jeu affiché
+	engs       []*Engine // un moteur par jeu, dans l'ordre des onglets
+	bgImg      uintptr
+	logoImg    uintptr
+	bgCache    uintptr // fond déjà mis à l'échelle (taille fenêtre)
+	bgW, bgH   int
+	fonts      uintptr
+	fam        map[string]uintptr
+	fcache     map[string]uintptr
+	hots       []hot
+	hover      hotID
+	pressed    hotID
+	tracking   bool
+	retailHint bool // consigne de lancement du Retail déjà affichée
 }
 
 var ui *UI
@@ -494,6 +496,10 @@ func (u *UI) click(id hotID) {
 	case hotMain:
 		switch s.Phase {
 		case PhaseReady:
+			if u.eng.game.Retail && !u.retailHint {
+				u.retailHint = true
+				msgBox(u.hwnd, "Le jeu est prêt. Son dossier va s'ouvrir :\ndouble-clique sur « "+strings.TrimSuffix(path.Base(s.Manifest.Exe), ".exe")+" » pour jouer.", "Azimov Online", MB_OK)
+			}
 			if err := u.eng.Launch(); err != nil {
 				msgBox(u.hwnd, fmt.Sprintf("Impossible de lancer le jeu :\n%v\n\nEssaie « Vérifier les fichiers ».", err), "Azimov Online", MB_ICONERROR)
 				return
