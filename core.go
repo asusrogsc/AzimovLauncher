@@ -677,6 +677,7 @@ func (e *Engine) Download() {
 	var firstErr error
 	st := loadState(dir)
 	var stMu sync.Mutex
+	lastSave := time.Now()
 	for i := 0; i < downloadWorkers; i++ {
 		wg.Add(1)
 		go func() {
@@ -698,7 +699,10 @@ func (e *Engine) Download() {
 				if fi, err := os.Stat(filepath.Join(dir, filepath.FromSlash(f.P))); err == nil {
 					stMu.Lock()
 					st[f.P] = stateEntry{S: f.S, M: fi.ModTime().Unix(), H: f.H}
-					saveState(dir, st) // au fur et à mesure : rien à recontrôler si le PC s'éteint
+					if time.Since(lastSave) > 5*time.Second { // au fur et à mesure : rien à recontrôler si le PC s'éteint
+						saveState(dir, st)
+						lastSave = time.Now()
+					}
 					stMu.Unlock()
 				}
 			}
