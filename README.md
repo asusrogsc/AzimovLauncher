@@ -7,6 +7,7 @@ Launcher Windows des serveurs **Azimov Online** (World of Warcraft Cataclysm 4.3
 - Installe le client complet et le patch du serveur, puis le garde à jour (téléchargement sur 3 connexions, reprise après coupure, contrôle MD5).
 - Vérification rapide au démarrage (état mémorisé dans `<jeu>\.azimov\etat.json`) ; « Vérifier les fichiers » recalcule toutes les empreintes (journal : `<jeu>\.azimov\verification.log`).
 - Règle la realmlist (`Data\frFR\realmlist.wtf` + `WTF\Config.wtf`), vide le cache si la case est cochée, lance le jeu.
+- Retail : règle le portail et crée sur le bureau un raccourci vers Burralis, que le joueur lance lui-même.
 - Statut du royaume, joueurs connectés et actualités (lus dans `api.php` du site).
 - Liens **Site web**, **Voter** et **Créer un compte**.
 - Se met à jour tout seul quand une nouvelle version est déposée sur le serveur.

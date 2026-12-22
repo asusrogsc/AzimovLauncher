@@ -5,6 +5,8 @@ package main
 
 func diskFree(dir string) (uint64, bool) { return 0, false }
 
-func showInFolder(file string) error { return nil }
+func desktopDir() string { return "" }
+
+func createShortcut(lnk, target, icon string) error { return nil }
 
 func main() {}

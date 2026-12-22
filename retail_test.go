@@ -105,7 +105,7 @@ func TestRetailConfig(t *testing.T) {
 	cfg := filepath.Join(game, "WTF", "Config.wtf")
 	os.WriteFile(cfg, []byte("SET portal \"EU\"\r\nSET Sound_MusicVolume \"0.4\"\r\n"), 0o644)
 	os.WriteFile(filepath.Join(game, "l.sh"), nil, 0o755)
-	if err := launchRetail(dir, &Manifest{Exe: "_retail_/l.sh", Portal: "exemple.test"}, true); err != nil {
+	if err := setupRetail(dir, &Manifest{Exe: "_retail_/l.sh", Portal: "exemple.test"}, true); err == nil || err.Error() != "bureau introuvable" {
 		t.Fatal(err)
 	}
 	if c := readFile(t, cfg); strings.Contains(c, "EU") || !strings.Contains(c, `SET portal "exemple.test"`) || !strings.Contains(c, "MusicVolume") {

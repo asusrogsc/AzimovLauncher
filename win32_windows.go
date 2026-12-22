@@ -4,6 +4,8 @@ package main
 import (
 	"fmt"
 	"math"
+	"path/filepath"
+	"runtime"
 	"syscall"
 	"unsafe"
 )
@@ -222,12 +224,68 @@ func openURL(u string) {
 	pShellExecuteW.Call(0, uintptr(unsafe.Pointer(wstr("open"))), uintptr(unsafe.Pointer(wstr(u))), 0, 0, SW_SHOWNORMAL)
 }
 
-// Ouvre l'Explorateur sur un fichier, sélectionné.
-func showInFolder(file string) error {
-	r, _, _ := pShellExecuteW.Call(0, uintptr(unsafe.Pointer(wstr("open"))), uintptr(unsafe.Pointer(wstr("explorer.exe"))),
-		uintptr(unsafe.Pointer(wstr(`/select,"`+file+`"`))), 0, SW_SHOWNORMAL)
-	if r <= 32 {
-		return fmt.Errorf("impossible d'ouvrir le dossier de %s (code %d)", file, r)
+// ---------------------------------------------------------------- raccourci du bureau
+
+type guid struct {
+	A    uint32
+	B, C uint16
+	D    [8]byte
+}
+
+var (
+	pCoCreateInstance = ole32.NewProc("CoCreateInstance")
+	pSHGetFolderPathW = shell32.NewProc("SHGetFolderPathW")
+
+	clsidShellLink  = guid{0x00021401, 0, 0, [8]byte{0xC0, 0, 0, 0, 0, 0, 0, 0x46}}
+	iidShellLinkW   = guid{0x000214F9, 0, 0, [8]byte{0xC0, 0, 0, 0, 0, 0, 0, 0x46}}
+	iidIPersistFile = guid{0x0000010B, 0, 0, [8]byte{0xC0, 0, 0, 0, 0, 0, 0, 0x46}}
+)
+
+// Appelle la méthode n° i d'un objet COM.
+func comCall(obj uintptr, i int, args ...unsafe.Pointer) uintptr {
+	type iface struct{ vtbl *[32]uintptr }
+	o := (*iface)(*(*unsafe.Pointer)(unsafe.Pointer(&obj)))
+	raw := []uintptr{obj}
+	for _, a := range args {
+		raw = append(raw, uintptr(a))
+	}
+	r, _, _ := syscall.SyscallN(o.vtbl[i], raw...)
+	runtime.KeepAlive(args)
+	return r
+}
+
+func desktopDir() string {
+	buf := make([]uint16, 260)
+	if r, _, _ := pSHGetFolderPathW.Call(0, 0x10, 0, 0, uintptr(unsafe.Pointer(&buf[0]))); r != 0 { // CSIDL_DESKTOPDIRECTORY
+		return ""
+	}
+	return syscall.UTF16ToString(buf)
+}
+
+// Crée (ou remplace) un raccourci .lnk. À appeler depuis le fil de la fenêtre (COM y est initialisé).
+func createShortcut(lnk, target, icon string) error {
+	fail := func(step string, r uintptr) error {
+		return fmt.Errorf("création du raccourci : %s (code 0x%X)", step, uint32(r))
+	}
+	var link, file uintptr
+	if r, _, _ := pCoCreateInstance.Call(uintptr(unsafe.Pointer(&clsidShellLink)), 0, 1, uintptr(unsafe.Pointer(&iidShellLinkW)), uintptr(unsafe.Pointer(&link))); int32(r) < 0 || link == 0 {
+		return fail("ShellLink", r)
+	}
+	defer comCall(link, 2)
+	for _, c := range []struct {
+		method int // IShellLinkW : 20 SetPath, 9 SetWorkingDirectory, 17 SetIconLocation
+		text   string
+	}{{20, target}, {9, filepath.Dir(target)}, {17, icon}} {
+		if r := comCall(link, c.method, unsafe.Pointer(wstr(c.text)), nil); int32(r) < 0 {
+			return fail(c.text, r)
+		}
+	}
+	if r := comCall(link, 0, unsafe.Pointer(&iidIPersistFile), unsafe.Pointer(&file)); int32(r) < 0 || file == 0 {
+		return fail("IPersistFile", r)
+	}
+	defer comCall(file, 2)
+	if r := comCall(file, 6, unsafe.Pointer(wstr(lnk)), nil); int32(r) < 0 { // Save
+		return fail(lnk, r)
 	}
 	return nil
 }

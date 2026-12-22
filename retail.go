@@ -260,9 +260,19 @@ func gameFiles(files []FileEntry) []FileEntry {
 	return out
 }
 
-// Règle le portail et la langue, puis montre le lanceur Retail au joueur, qui le démarre lui-même :
-// lancé par ce launcher, qui n'est pas signé, il s'arrête (« Signature verification failed: InvalidSignature »).
-func launchRetail(dir string, m *Manifest, clearCache bool) error {
+// Raccourci du bureau avec lequel le joueur lance le Retail, "" si le bureau est introuvable.
+func retailShortcut() string {
+	d := desktopDir()
+	if d == "" {
+		return ""
+	}
+	return filepath.Join(d, gameRetail.Folder+".lnk")
+}
+
+// Règle le portail et la langue, puis crée le raccourci du bureau vers le lanceur Retail. Le joueur le
+// démarre lui-même : lancé par ce launcher, qui n'est pas signé, il s'arrête (« Signature verification
+// failed: InvalidSignature »).
+func setupRetail(dir string, m *Manifest, clearCache bool) error {
 	if m.Portal == "" || m.Exe == "" {
 		return errors.New("manifeste Retail incomplet (portal ou exe)")
 	}
@@ -284,5 +294,9 @@ func launchRetail(dir string, m *Manifest, clearCache bool) error {
 	if clearCache {
 		os.RemoveAll(filepath.Join(game, "Cache"))
 	}
-	return showInFolder(filepath.Clean(exe))
+	lnk := retailShortcut()
+	if lnk == "" {
+		return errors.New("bureau introuvable")
+	}
+	return createShortcut(lnk, filepath.Clean(exe), filepath.Join(game, "Wow.exe"))
 }

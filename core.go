@@ -891,7 +891,7 @@ func (e *Engine) Launch() error {
 	}
 	dir := s.GameDir
 	if e.game.Retail {
-		return launchRetail(dir, m, s.ClearCache)
+		return setupRetail(dir, m, s.ClearCache)
 	}
 	realm := m.Realmlist
 	locale := m.Locale
