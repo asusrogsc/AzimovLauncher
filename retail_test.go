@@ -104,8 +104,8 @@ func TestRetailConfig(t *testing.T) {
 	os.MkdirAll(filepath.Join(game, "WTF"), 0o755)
 	cfg := filepath.Join(game, "WTF", "Config.wtf")
 	os.WriteFile(cfg, []byte("SET portal \"EU\"\r\nSET Sound_MusicVolume \"0.4\"\r\n"), 0o644)
-	os.WriteFile(filepath.Join(game, "l.sh"), []byte("#!/bin/sh\npwd > ici\n"), 0o755)
-	if err := launchRetail(dir, &Manifest{Exe: "_retail_/l.sh", Portal: "exemple.test"}, true); err != nil {
+	os.WriteFile(filepath.Join(game, "l.sh"), nil, 0o755)
+	if err := setupRetail(dir, &Manifest{Exe: "_retail_/l.sh", Portal: "exemple.test"}, true); err == nil || err.Error() != "bureau introuvable" {
 		t.Fatal(err)
 	}
 	if c := readFile(t, cfg); strings.Contains(c, "EU") || !strings.Contains(c, `SET portal "exemple.test"`) || !strings.Contains(c, "MusicVolume") {
@@ -135,5 +135,81 @@ func TestSettings(t *testing.T) {
 	es := newEngines(nil, gameCata, gameRetail)
 	if es[1].refuseDir(`C:\Cata`) == "" || es[1].refuseDir(t.TempDir()) != "" {
 		t.Fatal("refuseDir")
+	}
+}
+
+// Un client Battle.net de la même version est gardé tel quel ; seuls les fichiers du jeu sont contrôlés.
+func TestOwnClient(t *testing.T) {
+	info := func(version, tags string) string {
+		return "Branch!STRING:0|Active!DEC:1|Tags!STRING:0|Version!STRING:0\neu|1|" + tags + "|" + version + "\n"
+	}
+	archive := strings.Repeat("a", 2<<20)
+	files := map[string]string{
+		".build.info":          info("12.1.7.71586", "frFR serveur"),
+		"_retail_/Wow.exe":     "wow",
+		"_retail_/Lanceur.exe": "lanceur",
+		"Data/indices/x.index": "x",
+		"Data/data/data.000":   archive,
+	}
+	m := Manifest{Build: "12.1.7.71586", Locale: "frFR", Base: "client/"}
+	for p, b := range files {
+		h := md5.Sum([]byte(b))
+		f := FileEntry{P: p, S: int64(len(b)), H: hex.EncodeToString(h[:])}
+		if strings.HasPrefix(p, "Data/data/") {
+			f.V = 1
+		}
+		m.Files = append(m.Files, f)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/r/manifest.json", func(w http.ResponseWriter, r *http.Request) { json.NewEncoder(w).Encode(m) })
+	mux.HandleFunc("/r/client/", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "f", time.Now(), strings.NewReader(files[r.URL.Path[len("/r/client/"):]]))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	t.Setenv("APPDATA", t.TempDir())
+	client := func(version, tags, data string) (*Engine, string) {
+		dir := t.TempDir()
+		os.MkdirAll(filepath.Join(dir, "_retail_"), 0o755)
+		os.MkdirAll(filepath.Join(dir, "Data", "data"), 0o755)
+		os.WriteFile(filepath.Join(dir, ".build.info"), []byte(info(version, tags)), 0o644)
+		os.WriteFile(filepath.Join(dir, "_retail_", "Wow.exe"), []byte("wow"), 0o644)
+		os.WriteFile(filepath.Join(dir, "Data", "data", "data.000"), []byte(data), 0o644)
+		e := NewEngine(&Game{ID: "retail", Retail: true, ManifestURL: srv.URL + "/r/manifest.json"}, nil)
+		e.settings.GameDir = dir
+		e.refresh(false)
+		return e, dir
+	}
+	other := strings.Repeat("b", 2<<20)
+	e, dir := client("12.1.7.71586", "frFR", other)
+	if len(e.missing) != 1 || e.missing[0].P != "_retail_/Lanceur.exe" {
+		t.Fatalf("même version : %v", e.missing)
+	}
+	e.Download()
+	for _, full := range []bool{false, true} {
+		e.refresh(full)
+		if s := e.Snapshot(); s.Phase != PhaseReady || s.Detail == "" {
+			t.Fatalf("%v %s %v", s.Phase, s.Status, e.missing)
+		}
+	}
+	if readFile(t, filepath.Join(dir, "Data", "data", "data.000")) != other {
+		t.Fatal("données du joueur modifiées")
+	}
+	for name, a := range map[string][3]string{
+		"autre version": {"12.1.7.70000", "frFR", other},
+		"autre langue":  {"12.1.7.71586", "enUS", other},
+		"incomplet":     {"12.1.7.71586", "frFR", "b"},
+	} {
+		if e, _ := client(a[0], a[1], a[2]); len(e.missing) != 4 {
+			t.Fatalf("%s : %v", name, e.missing)
+		}
+	}
+	// client installé par le launcher : contrôle normal
+	e, dir = client("12.1.7.70000", "frFR", other)
+	e.Download()
+	os.Remove(filepath.Join(dir, "Data", "indices", "x.index"))
+	e.refresh(false)
+	if len(e.missing) != 1 {
+		t.Fatalf("installé par le launcher : %v", e.missing)
 	}
 }

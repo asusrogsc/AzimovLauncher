@@ -272,6 +272,13 @@ func (u *UI) draw(g *gfx) {
 	if status == "" {
 		status = "Chargement…"
 	}
+	if u.eng.game.Retail && s.Phase == PhaseReady {
+		if exists(retailShortcut()) {
+			status = "Le jeu est à jour. Lance-le avec le raccourci « " + u.eng.game.Folder + " » de ton bureau."
+		} else {
+			status = "Le jeu est à jour. Crée le raccourci pour jouer."
+		}
+	}
 	g.text(status, fBody, 18, fontRegular, rectF{52, 528, 790, 30}, colWhite, textOpt{valign: alignCenter})
 
 	// progression
@@ -325,6 +332,10 @@ func (u *UI) draw(g *gfx) {
 		label = "PAUSE"
 	case PhaseError:
 		label = "RÉESSAYER"
+	case PhaseReady:
+		if u.eng.game.Retail {
+			label = "CRÉER LE RACCOURCI"
+		}
 	}
 	btn := rectF{872, 530, 256, 76}
 	top, bot := uint32(0xFFFBF8F1), uint32(0xFFD9D2C3)
@@ -341,6 +352,9 @@ func (u *UI) draw(g *gfx) {
 	if len([]rune(label)) > 9 {
 		size = 22
 	}
+	if len([]rune(label)) > 14 {
+		size = 18
+	}
 	g.text(label, fTitle, size, fontRegular, btn, colInk, textOpt{align: alignCenter, valign: alignCenter})
 	if enabled {
 		u.addHot(hotMain, btn)
@@ -354,7 +368,11 @@ func (u *UI) draw(g *gfx) {
 		g.line(cb.X+4, cb.Y+10, cb.X+8.5, cb.Y+15, colGold, 2.2)
 		g.line(cb.X+8.5, cb.Y+15, cb.X+16, cb.Y+5, colGold, 2.2)
 	}
-	g.text("Vider le cache au lancement", fBody, 14.5, fontRegular, rectF{904, 624, 230, 28}, u.hoverCol(hotCache, 0xDDFFFFFF, colWhite), textOpt{valign: alignCenter})
+	cacheLabel := "Vider le cache au lancement"
+	if u.eng.game.Retail {
+		cacheLabel = "Vider aussi le cache du jeu"
+	}
+	g.text(cacheLabel, fBody, 14.5, fontRegular, rectF{904, 624, 230, 28}, u.hoverCol(hotCache, 0xDDFFFFFF, colWhite), textOpt{valign: alignCenter})
 	u.addHot(hotCache, rectF{872, 624, 262, 28})
 }
 
@@ -497,6 +515,10 @@ func (u *UI) click(id hotID) {
 			if err := u.eng.Launch(); err != nil {
 				msgBox(u.hwnd, fmt.Sprintf("Impossible de lancer le jeu :\n%v\n\nEssaie « Vérifier les fichiers ».", err), "Azimov Online", MB_ICONERROR)
 				return
+			}
+			if u.eng.game.Retail {
+				msgBox(u.hwnd, "Le raccourci « "+u.eng.game.Folder+" » est sur ton bureau.\nDouble-clique dessus pour jouer.\n\nRouvre ce launcher de temps en temps pour les mises à jour.", "Azimov Online", MB_OK)
+				break
 			}
 			pShowWindow.Call(u.hwnd, SW_MINIMIZE)
 		case PhaseNeedInstall, PhaseNeedUpdate:
