@@ -1,6 +1,0 @@
-<Files "manifest.json">
-  Require all granted
-</Files>
-<Files "empreintes.json">
-  Require all denied
-</Files>

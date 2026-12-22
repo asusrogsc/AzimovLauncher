@@ -86,6 +86,10 @@ ecrire(__DIR__ . '/manifest.json', [
     'name' => 'Azimov Retail', 'version' => $VERSION, 'exe' => $EXE, 'portal' => $PORTAL, 'build' => $build,
     'locale' => $LOCALE, 'base' => 'client/', 'total' => $total, 'delete' => $DELETE, 'files' => $files,
 ]);
+// le .htaccess du site interdit les .json : on autorise celui-ci
+if (!is_file(__DIR__ . '/.htaccess')) {
+    file_put_contents(__DIR__ . '/.htaccess', "<Files \"manifest.json\">\n  Require all granted\n</Files>\n<Files \"empreintes.json\">\n  Require all denied\n</Files>\n");
+}
 echo "OK : manifest.json\n";
 
 function ecrire(string $f, array $data): void
