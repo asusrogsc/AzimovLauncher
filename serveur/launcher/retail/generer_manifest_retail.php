@@ -12,16 +12,18 @@ if (PHP_SAPI !== 'cli') { http_response_code(403); exit; }
 set_time_limit(0);
 
 // ---------- réglages ----------
-$CLIENT  = $argv[1] ?? 'E:\Client Retail\World of Warcraft';
+$CLIENT  = array_values(array_filter(array_slice($argv, 1), fn($a) => $a[0] !== '-'))[0] ?? 'E:\Client Retail\Client Azimov Midnight';
 $PORTAL  = 'azimovserveurs.duckdns.org';
 $EXE     = '_retail_/Burralis Game Launcher.exe';
 $LOCALE  = 'frFR';
 $VERSION = '1';                 // version affichée dans le launcher (« Patch 1 »)
 $DELETE  = [];                  // fichiers à supprimer chez les joueurs (chemins relatifs, avec /)
 
-// jamais distribués : réglages et comptes, journaux, caches, Battle.net (chemins en minuscules)
-$EXCLUS = '#^(\.azimov/|\.battle\.net/|\.product\.db$|\.patch\.result$|launcher\.db$|world of warcraft launcher\.exe$'
-        . '|_retail_/(wtf|logs|cache|errors|screenshots|gpucache|interface/addons)/|_retail_/\.curseclient$'
+// seuls fichiers que les joueurs téléchargent (chemins en minuscules) : tout le reste du dossier est
+// ignoré (extracteurs, DLL OpenSSL, WoW.txt, Battle.net…)
+$INCLUS = '#^(\.build\.info$|data/|_retail_/)#';
+// et, dans ces dossiers, jamais : réglages et comptes, journaux, caches
+$EXCLUS = '#^(_retail_/(wtf|logs|cache|errors|screenshots|gpucache|interface/addons)/|_retail_/\.curseclient$'
         . '|data/.*/shmem$|.*\.(lru|azdl|tmp|bak)$)#';
 // modifiés par le client en jouant : le launcher les contrôle autrement (voir retail.go)
 $VARIABLES = '#^data/(data|ecache|wow)/#';
@@ -53,12 +55,16 @@ $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, Filesy
 foreach ($it as $file) {
     if (!$file->isFile()) continue;
     $rel = substr(str_replace('\\', '/', $file->getPathname()), strlen($root) + 1);
-    if (preg_match($EXCLUS, strtolower($rel))) continue;
+    if (!preg_match($INCLUS, strtolower($rel)) || preg_match($EXCLUS, strtolower($rel))) continue;
     $list[$rel] = [$file->getSize(), $file->getMTime()];
     $total += $file->getSize();
 }
 ksort($list, SORT_STRING);
 printf("Client %s : %d fichiers, %.1f Go\n", $build, count($list), $total / 1073741824);
+if (in_array('--liste', $argv, true)) {   // aperçu sans calculer les empreintes
+    foreach ($list as $rel => [$size]) printf("%12.1f Mo  %s\n", $size / 1048576, $rel);
+    exit;
+}
 
 $files = []; $new = []; $done = 0; $saved = time();
 foreach ($list as $rel => [$size, $mtime]) {
