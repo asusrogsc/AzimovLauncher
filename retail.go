@@ -1,0 +1,246 @@
+// Particularités du client Retail (stockage CASC, portail, version).
+//
+// En jouant, le client ajoute des données à la fin des archives Data\...\data.NNN et remplace les
+// index Data\...\XXYYYYYYYY.idx (XX = compartiment, YYYYYYYY = génération). Ces fichiers, marqués
+// « v » dans le manifeste, changent donc normalement chez le joueur : les comparer comme les autres
+// ferait retélécharger des gigaoctets après chaque partie.
+package main
+
+import (
+	"crypto/md5"
+	"encoding/hex"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"strings"
+)
+
+// Index CASC : compartiment (dossier + 2 premiers caractères) et génération.
+func idxParts(p string) (bucket, gen string, ok bool) {
+	d, n := path.Split(strings.ToLower(p))
+	if len(n) != 14 || !strings.HasSuffix(n, ".idx") {
+		return "", "", false
+	}
+	return d + n[:2], n[2:10], true
+}
+
+// Empreinte des n premiers octets.
+func md5Prefix(p string, n int64, progress func(int64)) (string, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := md5.New()
+	r := io.LimitReader(f, n)
+	buf := make([]byte, 1<<20)
+	for {
+		k, err := r.Read(buf)
+		if k > 0 {
+			h.Write(buf[:k])
+			if progress != nil {
+				progress(int64(k))
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+type varPlan struct {
+	toHash    []FileEntry
+	hashBytes int64
+	present   int
+	missing   []FileEntry
+	log       []string
+	idx       []FileEntry // tous les index du manifeste
+	idxSame   map[string]bool
+	idxBad    map[string]string // chemin -> raison
+	dataBad   bool
+}
+
+// État des fichiers variables. Un fichier déjà installé par le launcher (présent dans st avec la même
+// empreinte) est accepté même si le client l'a modifié. st vide = vérification complète.
+func planVariable(dir string, files []FileEntry, st map[string]stateEntry) *varPlan {
+	v := &varPlan{idxSame: map[string]bool{}, idxBad: map[string]string{}}
+	newest := map[string]string{} // compartiment -> génération la plus récente sur le disque
+	seen := map[string]bool{}
+	for _, f := range files {
+		if _, _, ok := idxParts(f.P); f.V == 0 || !ok || seen[path.Dir(f.P)] {
+			continue
+		}
+		d := path.Dir(f.P)
+		seen[d] = true
+		ents, _ := os.ReadDir(filepath.Join(dir, filepath.FromSlash(d)))
+		for _, en := range ents {
+			if b, g, ok := idxParts(d + "/" + en.Name()); ok && g > newest[b] {
+				newest[b] = g
+			}
+		}
+	}
+	for _, f := range files {
+		if f.V == 0 {
+			continue
+		}
+		c, known := st[f.P]
+		known = known && strings.EqualFold(c.H, f.H)
+		fi, err := os.Stat(filepath.Join(dir, filepath.FromSlash(f.P)))
+		b, g, isIdx := idxParts(f.P)
+		if isIdx {
+			v.idx = append(v.idx, f)
+		}
+		if err == nil {
+			v.present++
+		}
+		switch {
+		case err != nil && isIdx && known && newest[b] > g:
+			// remplacé par le client en jouant
+		case err != nil:
+			v.bad(f, isIdx, "absent : ")
+		case known:
+			v.idxSame[f.P] = isIdx && c.S == fi.Size() && c.M == fi.ModTime().Unix()
+		case fi.Size() < f.S || isIdx && fi.Size() != f.S:
+			v.bad(f, isIdx, "taille différente : ")
+		default:
+			v.toHash = append(v.toHash, f)
+			v.hashBytes += f.S
+		}
+	}
+	return v
+}
+
+func (v *varPlan) bad(f FileEntry, isIdx bool, why string) {
+	if isIdx {
+		v.idxBad[f.P] = why
+		return
+	}
+	v.dataBad = true
+	v.missing = append(v.missing, f)
+	v.log = append(v.log, why+f.P)
+}
+
+func (v *varPlan) hash(dir string, st map[string]stateEntry, progress func(string) func(int64)) {
+	for _, f := range v.toHash {
+		fp := filepath.Join(dir, filepath.FromSlash(f.P))
+		_, _, isIdx := idxParts(f.P)
+		h, err := md5Prefix(fp, f.S, progress(f.P))
+		if err != nil || !strings.EqualFold(h, f.H) {
+			v.bad(f, isIdx, "contenu différent : ")
+			delete(st, f.P)
+			continue
+		}
+		if fi, err := os.Stat(fp); err == nil {
+			st[f.P] = stateEntry{S: fi.Size(), M: fi.ModTime().Unix(), H: f.H}
+			v.idxSame[f.P] = isIdx
+		}
+	}
+}
+
+// Fichiers à télécharger. Si une archive doit être remplacée, les index d'origine le sont aussi :
+// ceux du joueur peuvent pointer vers des données que l'archive d'origine n'a pas.
+func (v *varPlan) finish() ([]FileEntry, []string) {
+	for _, f := range v.idx {
+		why, bad := v.idxBad[f.P]
+		if !bad && v.dataBad && !v.idxSame[f.P] {
+			why, bad = "index à réinstaller : ", true
+		}
+		if bad {
+			v.missing = append(v.missing, f)
+			v.log = append(v.log, why+f.P)
+		}
+	}
+	return v.missing, v.log
+}
+
+// Avant de réinstaller des index : retire les générations créées par le client dans les mêmes
+// compartiments (le jeu prend toujours la plus récente) et la mémoire partagée du dossier.
+func removeStaleIndexes(dir string, all, download []FileEntry) {
+	keep := map[string]bool{}
+	for _, f := range all {
+		keep[strings.ToLower(f.P)] = true
+	}
+	buckets, dirs := map[string]bool{}, map[string]bool{}
+	for _, f := range download {
+		if b, _, ok := idxParts(f.P); ok && f.V != 0 {
+			buckets[b] = true
+			dirs[path.Dir(f.P)] = true
+		}
+	}
+	for d := range dirs {
+		full := filepath.Join(dir, filepath.FromSlash(d))
+		os.Remove(filepath.Join(full, "shmem"))
+		ents, _ := os.ReadDir(full)
+		for _, en := range ents {
+			p := d + "/" + en.Name()
+			if b, _, ok := idxParts(p); ok && buckets[b] && !keep[strings.ToLower(p)] {
+				os.Remove(filepath.Join(full, en.Name()))
+			}
+		}
+	}
+}
+
+// Version du client présent dans le dossier (.build.info), "" si inconnue.
+func clientBuild(dir string) string {
+	b, err := os.ReadFile(filepath.Join(dir, ".build.info"))
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n")
+	head := strings.Split(lines[0], "|")
+	col, act := -1, -1
+	for i, h := range head {
+		if strings.HasPrefix(h, "Version!") {
+			col = i
+		}
+		if strings.HasPrefix(h, "Active!") {
+			act = i
+		}
+	}
+	for _, l := range lines[1:] {
+		f := strings.Split(l, "|")
+		if col >= 0 && col < len(f) && (act < 0 || act < len(f) && f[act] == "1") {
+			return f[col]
+		}
+	}
+	return ""
+}
+
+// Règle le portail et la langue, puis lance le jeu.
+func launchRetail(dir string, m *Manifest, clearCache bool) error {
+	if m.Portal == "" || m.Exe == "" {
+		return errors.New("manifeste Retail incomplet (portal ou exe)")
+	}
+	exe := filepath.Join(dir, filepath.FromSlash(m.Exe))
+	game := filepath.Dir(exe) // dossier _retail_
+	if !exists(exe) {
+		return errors.New("fichier absent : " + exe)
+	}
+	cfg := filepath.Join(game, "WTF", "Config.wtf")
+	if !exists(cfg) {
+		locale := m.Locale
+		if locale == "" {
+			locale = "frFR"
+		}
+		setConfigWtf(cfg, "textLocale", locale)
+		setConfigWtf(cfg, "audioLocale", locale)
+	}
+	setConfigWtf(cfg, "portal", m.Portal)
+	if clearCache {
+		os.RemoveAll(filepath.Join(game, "Cache"))
+	}
+	cmd := exec.Command(exe)
+	cmd.Dir = game
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	cmd.Process.Release()
+	return nil
+}

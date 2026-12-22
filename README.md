@@ -1,6 +1,8 @@
 # Azimov Online — Launcher
 
-Launcher Windows du serveur **Azimov Online** (World of Warcraft Cataclysm 4.3.4).
+Launcher Windows des serveurs **Azimov Online** (World of Warcraft Cataclysm 4.3.4) et **Azimov Retail** (Midnight 12.1.7).
+
+- Deux onglets, Cataclysm et Retail : chacun a son dossier, son statut, ses actualités et son téléchargement. Le dernier jeu choisi est retenu.
 
 - Installe le client complet et le patch du serveur, puis le garde à jour (téléchargement sur 3 connexions, reprise après coupure, contrôle MD5).
 - Vérification rapide au démarrage (état mémorisé dans `<jeu>\.azimov\etat.json`) ; « Vérifier les fichiers » recalcule toutes les empreintes (journal : `<jeu>\.azimov\verification.log`).
@@ -38,7 +40,7 @@ Tests du cœur (téléchargement, reprise, vérification) : `go test ./...`
 
 ## Configuration
 
-Adresses par défaut dans `core.go` (`ManifestURL`, `APIURL`, `SiteURL`). Elles peuvent être changées sans recompiler avec un fichier `launcher.ini` posé à côté de l'exe :
+Adresses par défaut dans `games.go`. Elles peuvent être changées sans recompiler avec un fichier `launcher.ini` posé à côté de l'exe :
 
 ```ini
 manifest=http://mon-serveur/launcher/manifest.json
@@ -46,9 +48,13 @@ api=http://mon-serveur/api.php
 site=http://mon-serveur/
 vote=http://mon-serveur/voter.php
 register=http://mon-serveur/inscription.php
+retail_manifest=http://mon-serveur/launcher/retail/manifest.json
+retail_api=http://mon-serveur/api_retail.php
 ```
 
-Réglages du joueur : `%APPDATA%\AzimovLauncher\settings.json` (dossier du jeu, vider le cache).
+Le préfixe `retail_` marche pour toutes les clés.
+
+Réglages du joueur : `%APPDATA%\AzimovLauncher\settings.json` (dossier et vidage du cache de chaque jeu, dernier jeu choisi).
 
 ## Côté serveur (XAMPP)
 
@@ -71,6 +77,20 @@ Format de `manifest.json` :
  "files":[{"p":"Data/art.MPQ","s":3943419041,"h":"<md5>"}]}
 ```
 
+### Retail
+
+Fichiers à installer dans `serveur/` :
+
+| Fichier | Destination |
+|---|---|
+| `serveur/launcher/retail/` | `htdocs\launcher\retail\` |
+| `serveur/api_retail.php` | `htdocs\` |
+| `serveur/apache/azimov-retail.conf` | `apache\conf\extra\`, puis `Include conf/extra/azimov-retail.conf` dans `httpd.conf` |
+
+Le manifeste se génère avec `C:\xampp\php\php.exe C:\xampp\htdocs\launcher\retail\generer_manifest_retail.php` (réglages en tête du script).
+Champs propres au Retail : `portal`, `build`, et `"v":1` sur les fichiers `Data` que le client modifie en jouant (règles dans `retail.go`).
+Ne pas jouer depuis le dossier client distribué. La mise à jour du launcher lui-même passe toujours par le manifeste Cataclysm.
+
 ### Publier une nouvelle version du launcher
 
 1. Augmenter `AppVersion` dans `core.go`, lancer `python tools\mkrsrc.py`, compiler.
@@ -87,6 +107,8 @@ Au prochain démarrage, chaque launcher plus ancien télécharge le nouveau, le 
 | `ui_windows.go` | dessin de la fenêtre, zones cliquables, souris |
 | `gfx_windows.go` | petite couche GDI+ (images, polices embarquées, formes, texte) |
 | `win32_windows.go` | liaisons Win32 / GDI+ |
+| `games.go` | jeux, adresses, `launcher.ini`, réglages du joueur |
+| `retail.go` | fichiers variables du client Retail, portail, lancement |
 | `core.go` | manifeste, vérification, téléchargement, lancement, mise à jour |
 | `assets/` | fond, logo, icône, polices, manifeste Windows |
 | `tools/mkrsrc.py` | génère `rsrc_windows_amd64.syso` |

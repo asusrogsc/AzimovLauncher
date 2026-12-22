@@ -43,10 +43,10 @@ func TestInstallAndCheck(t *testing.T) {
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
-	ManifestURL = srv.URL + "/launcher/manifest.json"
+	g := &Game{ID: "cata", ManifestURL: srv.URL + "/launcher/manifest.json"}
 	dir := t.TempDir()
 	os.Setenv("APPDATA", t.TempDir())
-	e := NewEngine(nil)
+	e := NewEngine(g, nil)
 	e.settings.GameDir = dir
 	e.refresh(false)
 	if s := e.Snapshot(); s.Phase != PhaseNeedInstall {

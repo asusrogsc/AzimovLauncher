@@ -5,6 +5,7 @@ package main
 
 import (
 	_ "embed"
+	"os"
 	"runtime"
 	"unsafe"
 )
@@ -66,17 +67,27 @@ func main() {
 		fcache:  map[string]uintptr{},
 	}
 	ui = u
-	u.eng = NewEngine(func() {
+	u.engs = newEngines(func() {
 		if u.hwnd != 0 {
 			pPostMessageW.Call(u.hwnd, WM_APP, 0, 0)
 		}
-	})
+	}, gameCata, gameRetail)
+	u.eng = u.engs[0]
+	last := readSettings().LastGame
+	for _, e := range u.engs {
+		if e.game.ID == last {
+			u.eng = e
+		}
+	}
 	if !createWindow(u) {
 		msgBox(0, "Impossible de créer la fenêtre.", "Azimov Online", MB_ICONERROR)
 		return
 	}
-	u.eng.StartServerInfo()
-	u.eng.Start()
+	os.Remove(selfPath() + ".old")
+	for _, e := range u.engs {
+		e.StartServerInfo()
+		e.Start()
+	}
 
 	var m msgT
 	for {
