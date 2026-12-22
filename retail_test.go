@@ -1,0 +1,139 @@
+package main
+
+import (
+	"crypto/md5"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func readFile(t *testing.T, p string) string {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// Installe un faux client Retail, le « joue », puis contrôle les règles des fichiers variables.
+func TestRetail(t *testing.T) {
+	files := map[string]string{
+		".build.info":              "x",
+		"_retail_/Lanceur.exe":     "exe",
+		"Data/data/data.000":       "archive zero",
+		"Data/data/data.001":       "archive un",
+		"Data/data/0000000005.idx": "index zero",
+		"Data/data/0100000007.idx": "index un",
+	}
+	m := Manifest{Exe: "_retail_/Lanceur.exe", Portal: "exemple.test", Build: "12.1.7.71586", Base: "client/"}
+	for p, b := range files {
+		h := md5.Sum([]byte(b))
+		f := FileEntry{P: p, S: int64(len(b)), H: hex.EncodeToString(h[:])}
+		if strings.HasPrefix(p, "Data/data/") {
+			f.V = 1
+		}
+		m.Files = append(m.Files, f)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/r/manifest.json", func(w http.ResponseWriter, r *http.Request) { json.NewEncoder(w).Encode(m) })
+	mux.HandleFunc("/r/client/", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "f", time.Now(), strings.NewReader(files[r.URL.Path[len("/r/client/"):]]))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	t.Setenv("APPDATA", t.TempDir())
+	e := NewEngine(&Game{ID: "retail", Retail: true, ManifestURL: srv.URL + "/r/manifest.json"}, nil)
+	dir := t.TempDir()
+	e.settings.GameDir = dir
+	data := filepath.Join(dir, "Data", "data")
+	expect := func(step string, want Phase, missing int) {
+		t.Helper()
+		if s := e.Snapshot(); s.Phase != want || len(e.missing) != missing {
+			t.Fatalf("%s : phase %v (%s), manquants %v", step, s.Phase, s.Status, e.missing)
+		}
+	}
+	e.refresh(false)
+	expect("vide", PhaseNeedInstall, 6)
+	e.Download()
+	expect("installé", PhaseReady, 0)
+
+	// une partie : archive allongée, index remplacé par une génération plus récente
+	os.WriteFile(filepath.Join(data, "data.001"), []byte("archive un+cache"), 0o644)
+	os.Remove(filepath.Join(data, "0100000007.idx"))
+	os.WriteFile(filepath.Join(data, "0100000008.idx"), []byte("nouveau"), 0o644)
+	os.WriteFile(filepath.Join(data, "shmem"), []byte("x"), 0o644)
+	e.refresh(false)
+	expect("après une partie", PhaseReady, 0)
+
+	// vérification complète : seul l'index d'origine est remis, pas l'archive
+	e.refresh(true)
+	expect("vérification", PhaseNeedUpdate, 1)
+	e.Download()
+	expect("index remis", PhaseReady, 0)
+	if exists(filepath.Join(data, "0100000008.idx")) || exists(filepath.Join(data, "shmem")) {
+		t.Fatal("index périmé ou shmem conservé")
+	}
+
+	// archive perdue après une partie : l'archive ET l'index modifié reviennent à l'origine
+	os.Remove(filepath.Join(data, "data.000"))
+	os.Remove(filepath.Join(data, "0000000005.idx"))
+	os.WriteFile(filepath.Join(data, "0000000006.idx"), []byte("nouveau"), 0o644)
+	e.refresh(false)
+	expect("archive perdue", PhaseNeedUpdate, 2)
+	e.Download()
+	expect("réparé", PhaseReady, 0)
+	if exists(filepath.Join(data, "0000000006.idx")) {
+		t.Fatal("index périmé conservé")
+	}
+	// archive abîmée : vue par la vérification complète
+	os.WriteFile(filepath.Join(data, "data.000"), []byte("ARCHIVE ZERO"), 0o644)
+	e.refresh(true)
+	expect("archive abîmée", PhaseNeedUpdate, 1)
+}
+
+func TestRetailConfig(t *testing.T) {
+	dir := t.TempDir()
+	game := filepath.Join(dir, "_retail_")
+	os.MkdirAll(filepath.Join(game, "WTF"), 0o755)
+	cfg := filepath.Join(game, "WTF", "Config.wtf")
+	os.WriteFile(cfg, []byte("SET portal \"EU\"\r\nSET Sound_MusicVolume \"0.4\"\r\n"), 0o644)
+	os.WriteFile(filepath.Join(game, "l.sh"), []byte("#!/bin/sh\npwd > ici\n"), 0o755)
+	if err := launchRetail(dir, &Manifest{Exe: "_retail_/l.sh", Portal: "exemple.test"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if c := readFile(t, cfg); strings.Contains(c, "EU") || !strings.Contains(c, `SET portal "exemple.test"`) || !strings.Contains(c, "MusicVolume") {
+		t.Fatal(c)
+	}
+	os.WriteFile(filepath.Join(dir, ".build.info"), []byte("Branch!STRING:0|Active!DEC:1|Version!STRING:0\neu|1|12.1.7.71586\n"), 0o644)
+	if b := clientBuild(dir); b != "12.1.7.71586" {
+		t.Fatal(b)
+	}
+}
+
+// Les réglages de la version 1.2 sont repris, et les deux jeux ne s'écrasent pas.
+func TestSettings(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	os.MkdirAll(filepath.Dir(settingsPath()), 0o755)
+	os.WriteFile(settingsPath(), []byte(`{"dir":"C:\\Cata","clearCache":false}`), 0o644)
+	if s := loadSettings(gameCata); s.GameDir != `C:\Cata` || s.ClearCache {
+		t.Fatal(s)
+	}
+	saveSettings(gameRetail, Settings{GameDir: `D:\Retail`, ClearCache: true})
+	if s := loadSettings(gameCata); s.GameDir != `C:\Cata` || s.ClearCache {
+		t.Fatal(s)
+	}
+	if s := loadSettings(gameRetail); s.GameDir != `D:\Retail` || !s.ClearCache {
+		t.Fatal(s)
+	}
+	es := newEngines(nil, gameCata, gameRetail)
+	if es[1].refuseDir(`C:\Cata`) == "" || es[1].refuseDir(t.TempDir()) != "" {
+		t.Fatal("refuseDir")
+	}
+}

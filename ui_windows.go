@@ -48,6 +48,7 @@ const (
 	hotChange
 	hotVerify
 	hotCache
+	hotTab // hotTab + i = onglet du jeu n° i
 )
 
 type hot struct {
@@ -58,7 +59,8 @@ type hot struct {
 type UI struct {
 	hwnd     uintptr
 	scale    float32
-	eng      *Engine
+	eng      *Engine   // jeu affiché
+	engs     []*Engine // un moteur par jeu, dans l'ordre des onglets
 	bgImg    uintptr
 	logoImg  uintptr
 	bgCache  uintptr // fond déjà mis à l'échelle (taille fenêtre)
@@ -171,7 +173,11 @@ func (u *UI) draw(g *gfx) {
 	for _, l := range []struct {
 		id    hotID
 		label string
-	}{{hotRegister, "CRÉER UN COMPTE"}, {hotVote, "VOTER"}, {hotSite, "SITE WEB"}} {
+		url   string
+	}{{hotRegister, "CRÉER UN COMPTE", u.eng.RegisterURL()}, {hotVote, "VOTER", u.eng.VoteURL()}, {hotSite, "SITE WEB", u.eng.SiteURL()}} {
+		if l.url == "" {
+			continue
+		}
 		tw := g.measure(l.label, fTitle, 14, fontRegular)
 		x -= tw
 		r := rectF{x - 8, 12, tw + 16, 28}
@@ -195,12 +201,14 @@ func (u *UI) draw(g *gfx) {
 	}
 	g.text(ver, fBody, 12.5, fontRegular, rectF{baseW - 420, 44, 400, 20}, 0xCCFFFFFF, textOpt{align: alignFar})
 
+	u.drawTabs(g)
+
 	// ---- panneau statut
 	u.panel(g, rectF{36, 210, 370, 280})
 	g.text("STATUT DU ROYAUME", fTitle, 19, fontRegular, rectF{64, 232, 330, 30}, colInk, textOpt{valign: alignCenter})
 	g.line(64, 270, 378, 270, 0x40000000, 1)
 	srv := s.Server
-	realm, auth, world, online, rl := "AZIMOV", false, false, -1, ""
+	realm, auth, world, online, rl := strings.ToUpper(u.eng.game.Realm), false, false, -1, ""
 	if srv != nil {
 		if srv.Realm != "" {
 			realm = strings.ToUpper(srv.Realm)
@@ -225,7 +233,11 @@ func (u *UI) draw(g *gfx) {
 		ow := g.measure(itoa(online), fTitle, 30, fontRegular)
 		g.text(lbl, fBody, 16, fontRegular, rectF{64 + ow + 8, 396, 260, 34}, colInk, textOpt{valign: alignCenter})
 	}
-	if rl != "" {
+	if u.eng.game.Retail {
+		if s.Manifest != nil && s.Manifest.Build != "" {
+			g.text("Client "+s.Manifest.Build, fBody, 13, fontRegular, rectF{64, 446, 330, 22}, colInkSoft, textOpt{valign: alignCenter})
+		}
+	} else if rl != "" {
 		g.text("set realmlist "+rl, fBody, 13, fontRegular, rectF{64, 446, 330, 22}, colInkSoft, textOpt{valign: alignCenter})
 	}
 
@@ -383,15 +395,82 @@ func (u *UI) stateLine(g *gfx, y float32, ok bool, on, off string, unknown bool)
 	g.text(txt, fBody, 16.5, fontRegular, rectF{100, y, 290, 26}, colInk, textOpt{valign: alignCenter})
 }
 
+// Onglets de choix du jeu, au-dessus des actualités.
+func (u *UI) drawTabs(g *gfx) {
+	const w, h, gap = 351, 44, 16
+	for i, e := range u.engs {
+		id := hotTab + hotID(i)
+		r := rectF{426 + float32(i)*(w+gap), 152, w, h}
+		active := e == u.eng
+		label := e.game.Tab
+		if s := e.Snapshot(); s.Phase == PhaseDownloading && s.Progress >= 0 {
+			label += fmt.Sprintf("  ·  %d %%", int(s.Progress*100))
+		}
+		if active {
+			g.fillRoundBrush(r, 10, g.gradient(r, 0xFFFBF8F1, 0xFFE4D3A6, false))
+			g.strokeRound(r, 10, colGold, 2)
+			g.text(label, fTitle, 17, fontRegular, r, colInk, textOpt{align: alignCenter, valign: alignCenter})
+			continue
+		}
+		g.fillRound(r, 10, colBar)
+		g.strokeRound(r, 10, u.hoverCol(id, 0x80E2C27A, colGold), 1.2)
+		g.text(label, fTitle, 17, fontRegular, r, u.hoverCol(id, colWhiteSoft, colWhite), textOpt{align: alignCenter, valign: alignCenter})
+		u.addHot(id, r)
+	}
+}
+
+func (u *UI) selectGame(i int) {
+	if i < 0 || i >= len(u.engs) || u.engs[i] == u.eng {
+		return
+	}
+	u.eng = u.engs[i]
+	updateSettings(func(f *settingsFile) { f.LastGame = u.eng.game.ID })
+}
+
+func (u *UI) changeDir() {
+	title := "Choisis le dossier d'installation d'Azimov Online (ou ton client Cataclysm 4.3.4 existant) :"
+	if u.eng.game.Retail {
+		title = "Choisis le dossier d'installation du Retail (vide, ou ton client Azimov Retail existant) :"
+	}
+	dir := browseFolder(u.hwnd, title)
+	if dir == "" {
+		return
+	}
+	if why := u.eng.refuseDir(dir); why != "" {
+		msgBox(u.hwnd, why, "Azimov Online", MB_ICONWARNING)
+		return
+	}
+	// un client Battle.net d'une autre version serait remplacé par celui du serveur
+	if m := u.eng.Snapshot().Manifest; u.eng.game.Retail && m != nil && m.Build != "" {
+		if b := clientBuild(dir); b != "" && b != m.Build {
+			if msgBox(u.hwnd, "Ce dossier contient le client "+b+", mais le serveur utilise le "+m.Build+".\nL'installation remplacerait ses fichiers et il ne marcherait plus avec Battle.net.\n\nUtiliser ce dossier quand même ?", "Azimov Online", MB_YESNO|MB_ICONWARNING) != IDYES {
+				return
+			}
+		}
+	}
+	u.eng.SetGameDir(dir)
+}
+
 func (u *UI) click(id hotID) {
+	if id >= hotTab {
+		u.selectGame(int(id - hotTab))
+		u.invalidate()
+		return
+	}
 	s := u.eng.Snapshot()
 	switch id {
 	case hotClose:
-		if s.Phase == PhaseDownloading {
+		downloading := false
+		for _, e := range u.engs {
+			downloading = downloading || e.Snapshot().Phase == PhaseDownloading
+		}
+		if downloading {
 			if msgBox(u.hwnd, "Un téléchargement est en cours. Il reprendra au prochain lancement.\nQuitter quand même ?", "Azimov Online", MB_YESNO|MB_ICONWARNING) != IDYES {
 				return
 			}
-			u.eng.Cancel()
+			for _, e := range u.engs {
+				e.Cancel()
+			}
 		}
 		pPostMessageW.Call(u.hwnd, WM_CLOSE, 0, 0)
 	case hotMin:
@@ -407,9 +486,7 @@ func (u *UI) click(id hotID) {
 			openURL(url)
 		}
 	case hotChange:
-		if dir := browseFolder(u.hwnd, "Choisis le dossier d'installation d'Azimov Online (ou ton client Cataclysm 4.3.4 existant) :"); dir != "" {
-			u.eng.SetGameDir(dir)
-		}
+		u.changeDir()
 	case hotVerify:
 		u.eng.Verify()
 	case hotCache:

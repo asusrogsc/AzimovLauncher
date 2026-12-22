@@ -2,7 +2,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"crypto/md5"
 	"encoding/hex"
@@ -25,17 +24,7 @@ import (
 )
 
 // Version du launcher : doit suivre $LAUNCHER_VERSION de generer_manifest.php.
-const AppVersion = "1.2.0"
-
-// Adresses par défaut (modifiables avec launcher.ini à côté de l'exe).
-var (
-	ManifestURL = "http://163.172.102.172/launcher/manifest.json"
-	APIURL      = "http://163.172.102.172/api.php"
-	SiteURL     = "http://163.172.102.172/"
-	VoteURL     = "" // vide = SiteURL + "voter.php" (ou le champ « vote » de api.php)
-	RegisterURL = "" // vide = SiteURL + "inscription.php" (ou le champ « register » de api.php)
-	DiscordURL  = "https://discord.gg/hYSxUaxaxN" // launcher.ini discord= le remplace ; le champ « discord » de api.php sert si celui-ci est vide
-)
+const AppVersion = "1.3.0"
 
 const (
 	downloadWorkers = 3
@@ -47,9 +36,10 @@ const (
 // ---------------------------------------------------------------- données
 
 type FileEntry struct {
-	P string `json:"p"` // chemin relatif (avec /)
-	S int64  `json:"s"` // taille
-	H string `json:"h"` // MD5
+	P string `json:"p"`           // chemin relatif (avec /)
+	S int64  `json:"s"`           // taille
+	H string `json:"h"`           // MD5
+	V int    `json:"v,omitempty"` // 1 = fichier de données que le client retail modifie en jouant (voir retail.go)
 }
 
 type LauncherInfo struct {
@@ -64,6 +54,8 @@ type Manifest struct {
 	Version   string        `json:"version"`
 	Exe       string        `json:"exe"`
 	Realmlist string        `json:"realmlist"`
+	Portal    string        `json:"portal"` // retail : SET portal
+	Build     string        `json:"build"`  // retail : version exacte du client
 	Locale    string        `json:"locale"`
 	Base      string        `json:"base"`
 	Total     int64         `json:"total"`
@@ -90,11 +82,6 @@ type ServerInfo struct {
 	Vote      string     `json:"vote"`
 	Discord   string     `json:"discord"`
 	News      []NewsItem `json:"news"`
-}
-
-type Settings struct {
-	GameDir    string `json:"dir"`
-	ClearCache bool   `json:"clearCache"`
 }
 
 type stateEntry struct {
@@ -186,78 +173,17 @@ func exeDir() string {
 	return filepath.Dir(exe)
 }
 
-// launcher.ini (facultatif, à côté de l'exe) : manifest=, api=, site=, vote=, register=, discord=
-func loadIni() {
-	f, err := os.Open(filepath.Join(exeDir(), "launcher.ini"))
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || line[0] == '#' || line[0] == ';' {
-			continue
-		}
-		k, v, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-		k, v = strings.ToLower(strings.TrimSpace(k)), strings.TrimSpace(v)
-		switch k {
-		case "manifest":
-			ManifestURL = v
-		case "api":
-			APIURL = v
-		case "site":
-			SiteURL = v
-		case "vote":
-			VoteURL = v
-		case "register":
-			RegisterURL = v
-		case "discord":
-			DiscordURL = v
-		}
-	}
-}
-
-func settingsPath() string {
-	base := os.Getenv("APPDATA")
-	if base == "" {
-		base = exeDir()
-	}
-	return filepath.Join(base, "AzimovLauncher", "settings.json")
-}
-
-func loadSettings() Settings {
-	s := Settings{ClearCache: true}
-	if b, err := os.ReadFile(settingsPath()); err == nil {
-		json.Unmarshal(b, &s)
-	}
-	if s.GameDir == "" {
-		// l'exe est posé dans un client existant ? on l'utilise
-		if _, err := os.Stat(filepath.Join(exeDir(), "Data")); err == nil {
-			s.GameDir = exeDir()
-		} else {
-			s.GameDir = filepath.Join(os.Getenv("SystemDrive")+`\`, "Jeux", "Azimov Online")
-		}
-	}
-	return s
-}
-
-func saveSettings(s Settings) {
-	p := settingsPath()
-	os.MkdirAll(filepath.Dir(p), 0o755)
-	b, _ := json.MarshalIndent(s, "", "  ")
-	os.WriteFile(p, b, 0o644)
-}
-
 var httpClient = &http.Client{Transport: &http.Transport{
 	Proxy:               http.ProxyFromEnvironment,
 	MaxIdleConnsPerHost: downloadWorkers + 2,
 	DisableCompression:  true,
 	IdleConnTimeout:     90 * time.Second,
 }}
+
+// Réponse HTTP autre que 200.
+type httpError int
+
+func (h httpError) Error() string { return fmt.Sprintf("erreur HTTP %d", int(h)) }
 
 func getJSON(u string, v any) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -271,14 +197,14 @@ func getJSON(u string, v any) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("erreur HTTP %d", resp.StatusCode)
+		return httpError(resp.StatusCode)
 	}
 	return json.NewDecoder(resp.Body).Decode(v)
 }
 
 // Adresse d'un fichier du client : dossier du manifeste + base + chemin encodé.
-func fileURL(m *Manifest, rel string) string {
-	u, err := url.Parse(ManifestURL)
+func fileURL(manifestURL string, m *Manifest, rel string) string {
+	u, err := url.Parse(manifestURL)
 	if err != nil {
 		return ""
 	}
@@ -317,6 +243,8 @@ type Snapshot struct {
 }
 
 type Engine struct {
+	game     *Game
+	others   []*Engine // moteurs des autres jeux
 	mu       sync.Mutex
 	snap     Snapshot
 	manifest *Manifest
@@ -327,11 +255,27 @@ type Engine struct {
 	notify   func() // demande de rafraîchissement de la fenêtre
 }
 
-func NewEngine(notify func()) *Engine {
-	e := &Engine{notify: notify, settings: loadSettings()}
+func NewEngine(g *Game, notify func()) *Engine {
+	e := &Engine{game: g, notify: notify, settings: loadSettings(g)}
 	e.snap.Settings = e.settings
 	e.snap.Progress = -1
 	return e
+}
+
+// Un moteur par jeu ; chacun connaît les autres (dossiers distincts, téléchargements en cours).
+func newEngines(notify func(), games ...*Game) []*Engine {
+	var all []*Engine
+	for _, g := range games {
+		all = append(all, NewEngine(g, notify))
+	}
+	for _, e := range all {
+		for _, o := range all {
+			if o != e {
+				e.others = append(e.others, o)
+			}
+		}
+	}
+	return all
 }
 
 func (e *Engine) Snapshot() Snapshot {
@@ -359,41 +303,32 @@ func (e *Engine) fail(msg string) {
 	})
 }
 
-func (e *Engine) VoteURL() string {
+// Liens : launcher.ini / valeur du jeu > api.php > page par défaut du site. "" = pas de bouton.
+func (e *Engine) link(fixed string, api func(*ServerInfo) string, page string) string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if VoteURL != "" {
-		return VoteURL
+	if fixed != "" {
+		return fixed
 	}
-	if e.server != nil && e.server.Vote != "" {
-		return e.server.Vote
+	if e.server != nil && api(e.server) != "" {
+		return api(e.server)
 	}
-	return strings.TrimRight(SiteURL, "/") + "/voter.php"
+	if page == "" || e.game.Retail {
+		return "" // les pages par défaut du site concernent les comptes Cataclysm
+	}
+	return strings.TrimRight(e.game.SiteURL, "/") + page
+}
+
+func (e *Engine) VoteURL() string {
+	return e.link(e.game.VoteURL, func(s *ServerInfo) string { return s.Vote }, "/voter.php")
 }
 
 func (e *Engine) RegisterURL() string {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if RegisterURL != "" {
-		return RegisterURL
-	}
-	if e.server != nil && e.server.Register != "" {
-		return e.server.Register
-	}
-	return strings.TrimRight(SiteURL, "/") + "/inscription.php"
+	return e.link(e.game.RegisterURL, func(s *ServerInfo) string { return s.Register }, "/inscription.php")
 }
 
-// Lien d'invitation Discord : launcher.ini > champ « discord » de api.php ; "" = pas de bouton.
 func (e *Engine) DiscordURL() string {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if DiscordURL != "" {
-		return DiscordURL
-	}
-	if e.server != nil {
-		return e.server.Discord
-	}
-	return ""
+	return e.link(e.game.DiscordURL, func(s *ServerInfo) string { return s.Discord }, "")
 }
 
 func (e *Engine) SiteURL() string {
@@ -402,7 +337,7 @@ func (e *Engine) SiteURL() string {
 	if e.server != nil && e.server.Site != "" {
 		return e.server.Site
 	}
-	return SiteURL
+	return e.game.SiteURL
 }
 
 // Statut du royaume + actualités (toutes les 60 s).
@@ -410,14 +345,14 @@ func (e *Engine) StartServerInfo() {
 	go func() {
 		for {
 			var si ServerInfo
-			if err := getJSON(APIURL, &si); err == nil {
+			if err := getJSON(e.game.APIURL, &si); err == nil {
 				e.mu.Lock()
 				e.server = &si
 				e.mu.Unlock()
 			} else {
 				e.mu.Lock()
 				if e.server == nil {
-					e.server = &ServerInfo{Realm: "Azimov"}
+					e.server = &ServerInfo{Realm: e.game.Realm}
 				} else {
 					e.server.Auth, e.server.World = false, false
 				}
@@ -433,7 +368,6 @@ func (e *Engine) StartServerInfo() {
 
 // Démarrage : manifeste, mise à jour du launcher, contrôle rapide.
 func (e *Engine) Start() {
-	os.Remove(selfPath() + ".old")
 	go e.refresh(false)
 }
 
@@ -442,7 +376,11 @@ func (e *Engine) refresh(fullCheck bool) {
 		s.Phase, s.Status, s.Detail, s.Busy, s.Progress = PhaseConnecting, "Connexion au serveur de mise à jour…", "", true, -1
 	})
 	var m Manifest
-	if err := getJSON(ManifestURL, &m); err != nil {
+	if err := getJSON(e.game.ManifestURL, &m); err != nil {
+		if he, ok := err.(httpError); ok && he == 404 && e.game.Retail {
+			e.fail("Le client " + e.game.Name + " n'est pas encore disponible au téléchargement.")
+			return
+		}
 		e.fail("Serveur de mise à jour injoignable. Réessaie plus tard.")
 		return
 	}
@@ -450,7 +388,7 @@ func (e *Engine) refresh(fullCheck bool) {
 	e.manifest = &m
 	e.mu.Unlock()
 
-	if m.Launcher != nil && m.Launcher.URL != "" && versionGreater(m.Launcher.Version, AppVersion) {
+	if m.Launcher != nil && m.Launcher.URL != "" && versionGreater(m.Launcher.Version, AppVersion) && !e.otherBusy() {
 		if h, _ := md5File(selfPath(), nil); !strings.EqualFold(h, m.Launcher.H) {
 			if e.selfUpdate(&m) {
 				return
@@ -458,6 +396,16 @@ func (e *Engine) refresh(fullCheck bool) {
 		}
 	}
 	e.check(&m, fullCheck)
+}
+
+// Un autre jeu est en cours de téléchargement : la mise à jour du launcher attendra le prochain démarrage.
+func (e *Engine) otherBusy() bool {
+	for _, o := range e.others {
+		if o.Snapshot().Phase == PhaseDownloading {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Engine) gameDir() string {
@@ -507,6 +455,9 @@ func (e *Engine) check(m *Manifest, fullCheck bool) {
 	var logLines []string
 	present := 0
 	for _, f := range m.Files {
+		if f.V != 0 {
+			continue // traités par planVariable
+		}
 		fp := filepath.Join(dir, filepath.FromSlash(f.P))
 		fi, err := os.Stat(fp)
 		if err != nil {
@@ -527,17 +478,19 @@ func (e *Engine) check(m *Manifest, fullCheck bool) {
 		hashBytes += f.S
 	}
 
-	if len(toHash) > 0 {
+	vars := planVariable(dir, m.Files, st)
+	present += vars.present
+	hashBytes += vars.hashBytes
+
+	if len(toHash)+len(vars.toHash) > 0 {
 		var done int64
 		start := time.Now()
 		lastUI := start
 		e.set(func(s *Snapshot) {
 			s.Phase, s.Status, s.Busy, s.Progress = PhaseChecking, "Vérification des fichiers…", true, 0
 		})
-		for _, f := range toHash {
-			fp := filepath.Join(dir, filepath.FromSlash(f.P))
-			name := f.P
-			h, err := md5File(fp, func(n int64) {
+		progress := func(name string) func(int64) {
+			return func(n int64) {
 				d := atomic.AddInt64(&done, n)
 				if time.Since(lastUI) > 200*time.Millisecond {
 					lastUI = time.Now()
@@ -550,7 +503,11 @@ func (e *Engine) check(m *Manifest, fullCheck bool) {
 						}
 					})
 				}
-			})
+			}
+		}
+		for _, f := range toHash {
+			fp := filepath.Join(dir, filepath.FromSlash(f.P))
+			h, err := md5File(fp, progress(f.P))
 			if err != nil || !strings.EqualFold(h, f.H) {
 				missing = append(missing, f)
 				logLines = append(logLines, "contenu différent : "+f.P)
@@ -561,8 +518,12 @@ func (e *Engine) check(m *Manifest, fullCheck bool) {
 				st[f.P] = stateEntry{S: f.S, M: fi.ModTime().Unix(), H: f.H}
 			}
 		}
+		vars.hash(dir, st, progress)
 		saveState(dir, st)
 	}
+	varMissing, varLog := vars.finish()
+	missing = append(missing, varMissing...)
+	logLines = append(logLines, varLog...)
 	writeCheckLog(dir, logLines)
 
 	var need int64
@@ -614,7 +575,7 @@ func (e *Engine) SetGameDir(dir string) {
 	e.settings.GameDir = dir
 	s := e.settings
 	e.mu.Unlock()
-	saveSettings(s)
+	saveSettings(e.game, s)
 	go e.refresh(false)
 }
 
@@ -623,7 +584,7 @@ func (e *Engine) SetClearCache(v bool) {
 	e.settings.ClearCache = v
 	s := e.settings
 	e.mu.Unlock()
-	saveSettings(s)
+	saveSettings(e.game, s)
 	if e.notify != nil {
 		e.notify()
 	}
@@ -667,6 +628,8 @@ func (e *Engine) Download() {
 		e.fail(fmt.Sprintf("Espace disque insuffisant : il faut %s (libre : %s).", humanSize(total-partial), humanSize(int64(free))))
 		return
 	}
+
+	removeStaleIndexes(dir, m.Files, files)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	e.mu.Lock()
@@ -714,6 +677,7 @@ func (e *Engine) Download() {
 	var firstErr error
 	st := loadState(dir)
 	var stMu sync.Mutex
+	lastSave := time.Now()
 	for i := 0; i < downloadWorkers; i++ {
 		wg.Add(1)
 		go func() {
@@ -722,7 +686,7 @@ func (e *Engine) Download() {
 				if ctx.Err() != nil {
 					continue
 				}
-				err := downloadFile(ctx, m, dir, f, &done)
+				err := downloadFile(ctx, e.game.ManifestURL, m, dir, f, &done)
 				if err != nil {
 					errMu.Lock()
 					if firstErr == nil {
@@ -735,6 +699,10 @@ func (e *Engine) Download() {
 				if fi, err := os.Stat(filepath.Join(dir, filepath.FromSlash(f.P))); err == nil {
 					stMu.Lock()
 					st[f.P] = stateEntry{S: f.S, M: fi.ModTime().Unix(), H: f.H}
+					if time.Since(lastSave) > 5*time.Second { // au fur et à mesure : rien à recontrôler si le PC s'éteint
+						saveState(dir, st)
+						lastSave = time.Now()
+					}
 					stMu.Unlock()
 				}
 			}
@@ -771,14 +739,14 @@ func (e *Engine) Download() {
 }
 
 // Télécharge un fichier (reprise via .azdl + Range, contrôle MD5, 5 essais).
-func downloadFile(ctx context.Context, m *Manifest, dir string, f FileEntry, done *int64) error {
+func downloadFile(ctx context.Context, manifestURL string, m *Manifest, dir string, f FileEntry, done *int64) error {
 	dst := filepath.Join(dir, filepath.FromSlash(f.P))
 	if !strings.HasPrefix(filepath.Clean(dst), filepath.Clean(dir)) {
 		return errors.New("chemin refusé")
 	}
 	os.MkdirAll(filepath.Dir(dst), 0o755)
 	part := dst + ".azdl"
-	u := fileURL(m, f.P)
+	u := fileURL(manifestURL, m, f.P)
 	var lastErr error
 	for attempt := 0; attempt < maxRetries; attempt++ {
 		if ctx.Err() != nil {
@@ -917,6 +885,9 @@ func (e *Engine) Launch() error {
 		return errors.New("manifeste absent")
 	}
 	dir := s.GameDir
+	if e.game.Retail {
+		return launchRetail(dir, m, s.ClearCache)
+	}
 	realm := m.Realmlist
 	locale := m.Locale
 	if locale == "" {
@@ -978,7 +949,7 @@ func (e *Engine) selfUpdate(m *Manifest) bool {
 		s.Phase, s.Status, s.Detail, s.Busy, s.Progress = PhaseSelfUpdate, "Mise à jour du launcher ("+m.Launcher.Version+")…", "", true, -1
 	})
 	self := selfPath()
-	u, err := url.Parse(ManifestURL)
+	u, err := url.Parse(e.game.ManifestURL)
 	if err != nil {
 		return false
 	}
