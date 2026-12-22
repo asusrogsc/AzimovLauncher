@@ -438,6 +438,11 @@ func saveState(dir string, st map[string]stateEntry) {
 func (e *Engine) check(m *Manifest, fullCheck bool) {
 	dir := e.gameDir()
 	st := loadState(dir)
+	list, ready := m.Files, "" // ready : précision affichée quand tout est à jour
+	if e.game.Retail && ownClient(dir, m, st) {
+		list = gameFiles(m.Files)
+		ready = "Ton client " + m.Build + " déjà installé est utilisé tel quel."
+	}
 	if fullCheck {
 		st = map[string]stateEntry{}
 	}
@@ -454,7 +459,7 @@ func (e *Engine) check(m *Manifest, fullCheck bool) {
 	var missing []FileEntry
 	var logLines []string
 	present := 0
-	for _, f := range m.Files {
+	for _, f := range list {
 		if f.V != 0 {
 			continue // traités par planVariable
 		}
@@ -478,7 +483,7 @@ func (e *Engine) check(m *Manifest, fullCheck bool) {
 		hashBytes += f.S
 	}
 
-	vars := planVariable(dir, m.Files, st)
+	vars := planVariable(dir, list, st)
 	present += vars.present
 	hashBytes += vars.hashBytes
 
@@ -537,7 +542,7 @@ func (e *Engine) check(m *Manifest, fullCheck bool) {
 	switch {
 	case len(missing) == 0:
 		e.set(func(s *Snapshot) {
-			s.Phase, s.Status, s.Detail, s.Busy, s.Progress, s.ToDownload = PhaseReady, "Le jeu est à jour. Bon jeu !", "", false, 1, 0
+			s.Phase, s.Status, s.Detail, s.Busy, s.Progress, s.ToDownload = PhaseReady, "Le jeu est à jour. Bon jeu !", ready, false, 1, 0
 		})
 	case present == 0:
 		e.set(func(s *Snapshot) {

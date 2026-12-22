@@ -187,30 +187,78 @@ func removeStaleIndexes(dir string, all, download []FileEntry) {
 	}
 }
 
-// Version du client présent dans le dossier (.build.info), "" si inconnue.
-func clientBuild(dir string) string {
+// Ligne active de .build.info : nom de colonne -> valeur.
+func buildInfo(dir string) map[string]string {
 	b, err := os.ReadFile(filepath.Join(dir, ".build.info"))
 	if err != nil {
-		return ""
+		return nil
 	}
 	lines := strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n")
 	head := strings.Split(lines[0], "|")
-	col, act := -1, -1
-	for i, h := range head {
-		if strings.HasPrefix(h, "Version!") {
-			col = i
-		}
-		if strings.HasPrefix(h, "Active!") {
-			act = i
-		}
-	}
 	for _, l := range lines[1:] {
 		f := strings.Split(l, "|")
-		if col >= 0 && col < len(f) && (act < 0 || act < len(f) && f[act] == "1") {
-			return f[col]
+		if len(f) != len(head) {
+			continue
+		}
+		row := map[string]string{}
+		for i, h := range head {
+			name, _, _ := strings.Cut(h, "!")
+			row[name] = f[i]
+		}
+		if a, ok := row["Active"]; !ok || a == "1" {
+			return row
 		}
 	}
-	return ""
+	return nil
+}
+
+// Version du client présent dans le dossier, "" si inconnue.
+func clientBuild(dir string) string { return buildInfo(dir)["Version"] }
+
+// Client complet de la bonne version que le launcher n'a pas installé (copie Battle.net…).
+// Battle.net range les mêmes données dans un ordre propre à chaque installation : ses archives
+// diffèrent toujours de celles du serveur sans que rien ne manque. On les garde donc telles quelles.
+func ownClient(dir string, m *Manifest, st map[string]stateEntry) bool {
+	info := buildInfo(dir)
+	if m.Build == "" || info["Version"] != m.Build || m.Locale != "" && !strings.Contains(info["Tags"], m.Locale) {
+		return false
+	}
+	var want, have int64
+	dirs := map[string]bool{}
+	for _, f := range m.Files {
+		if _, _, isIdx := idxParts(f.P); f.V == 0 || isIdx {
+			continue
+		}
+		// archive déjà installée par le launcher, ou en cours de téléchargement : ce n'est pas ce cas
+		if c, ok := st[f.P]; ok && f.S > 1<<20 && strings.EqualFold(c.H, f.H) {
+			return false
+		}
+		if exists(filepath.Join(dir, filepath.FromSlash(f.P)) + ".azdl") {
+			return false
+		}
+		want += f.S
+		dirs[path.Dir(f.P)] = true
+	}
+	for d := range dirs {
+		ents, _ := os.ReadDir(filepath.Join(dir, filepath.FromSlash(d)))
+		for _, en := range ents {
+			if fi, err := en.Info(); err == nil && strings.HasPrefix(en.Name(), "data.") {
+				have += fi.Size()
+			}
+		}
+	}
+	return want > 0 && have >= want/10*9 // installation Battle.net terminée
+}
+
+// Fichiers contrôlés dans un tel client : le jeu lui-même, pas ses données.
+func gameFiles(files []FileEntry) []FileEntry {
+	var out []FileEntry
+	for _, f := range files {
+		if strings.HasPrefix(f.P, "_retail_/") {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // Règle le portail et la langue, puis lance le jeu.
