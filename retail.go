@@ -261,7 +261,7 @@ func gameFiles(files []FileEntry) []FileEntry {
 }
 
 // Règle le portail et la langue, puis montre le lanceur Retail au joueur, qui le démarre lui-même :
-// lancé par un autre programme, il ne démarre pas le jeu (il contrôle son processus parent).
+// lancé par ce launcher, qui n'est pas signé, il s'arrête (« Signature verification failed: InvalidSignature »).
 func launchRetail(dir string, m *Manifest, clearCache bool) error {
 	if m.Portal == "" || m.Exe == "" {
 		return errors.New("manifeste Retail incomplet (portal ou exe)")
