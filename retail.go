@@ -12,7 +12,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"strings"
@@ -284,11 +283,5 @@ func launchRetail(dir string, m *Manifest, clearCache bool) error {
 	if clearCache {
 		os.RemoveAll(filepath.Join(game, "Cache"))
 	}
-	cmd := exec.Command(exe)
-	cmd.Dir = game
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	cmd.Process.Release()
-	return nil
+	return startConsoleApp(exe, game)
 }

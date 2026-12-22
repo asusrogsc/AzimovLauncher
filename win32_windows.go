@@ -2,6 +2,7 @@
 package main
 
 import (
+	"fmt"
 	"math"
 	"syscall"
 	"unsafe"
@@ -219,6 +220,18 @@ func msgBox(hwnd uintptr, text, title string, flags uintptr) int {
 
 func openURL(u string) {
 	pShellExecuteW.Call(0, uintptr(unsafe.Pointer(wstr("open"))), uintptr(unsafe.Pointer(wstr(u))), 0, 0, SW_SHOWNORMAL)
+}
+
+// Lance un programme comme un double-clic dans l'Explorateur. Le lanceur Retail est un programme
+// console : démarré par exec.Command, il hérite de sorties vides au lieu d'une console et s'arrête
+// aussitôt sans message.
+func startConsoleApp(exe, dir string) error {
+	r, _, _ := pShellExecuteW.Call(0, uintptr(unsafe.Pointer(wstr("open"))), uintptr(unsafe.Pointer(wstr(exe))), 0,
+		uintptr(unsafe.Pointer(wstr(dir))), SW_SHOWNORMAL)
+	if r <= 32 {
+		return fmt.Errorf("Windows a refusé de démarrer %s (code %d)", exe, r)
+	}
+	return nil
 }
 
 func diskFree(dir string) (uint64, bool) {
