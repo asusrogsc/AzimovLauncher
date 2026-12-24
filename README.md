@@ -8,6 +8,7 @@ Launcher Windows des serveurs **Azimov Online** (World of Warcraft Cataclysm 4.3
 - Vérification rapide au démarrage (état mémorisé dans `<jeu>\.azimov\etat.json`) ; « Vérifier les fichiers » recalcule toutes les empreintes (journal : `<jeu>\.azimov\verification.log`).
 - Règle la realmlist (`Data\frFR\realmlist.wtf` + `WTF\Config.wtf`), vide le cache si la case est cochée, lance le jeu.
 - Retail : règle le portail et crée sur le bureau un raccourci vers Burralis, que le joueur lance lui-même.
+- Retail : si le manifeste contient des fichiers `_retail_/mappings/`, le raccourci lance Burralis avec `--mods Add` (un raccourci existant est mis à jour quand le jeu est à jour). Les fichiers de `_retail_/files/` et `_retail_/mappings/` retirés du serveur sont supprimés chez les joueurs.
 - Statut du royaume, joueurs connectés et actualités (lus dans `api.php` du site).
 - Liens **Site web**, **Voter** et **Créer un compte**.
 - Se met à jour tout seul quand une nouvelle version est déposée sur le serveur.

@@ -23,7 +23,8 @@ $DELETE  = [];                  // fichiers à supprimer chez les joueurs (chemi
 // ignoré (extracteurs, DLL OpenSSL, WoW.txt, Battle.net…)
 $INCLUS = '#^(\.build\.info$|data/|_retail_/)#';
 // et, dans ces dossiers, jamais : réglages et comptes, journaux, caches
-$EXCLUS = '#^(_retail_/(wtf|logs|cache|errors|screenshots|gpucache|interface/addons)/|_retail_/\.curseclient$'
+// Des addons, seul AzimovTalents est distribué : ceux des joueurs et TrinityAdmin (MJ) ne sont jamais touchés
+$EXCLUS = '#^(_retail_/(wtf|logs|cache|errors|screenshots|gpucache)/|_retail_/interface/addons/(?!azimovtalents/)|_retail_/\.curseclient$'
         . '|data/.*/shmem$|.*\.(lru|azdl|tmp|bak)$)#';
 // modifiés par le client en jouant : le launcher les contrôle autrement (voir retail.go)
 $VARIABLES = '#^data/(data|ecache|wow)/#';

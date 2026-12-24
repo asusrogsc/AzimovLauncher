@@ -234,6 +234,7 @@ type guid struct {
 
 var (
 	pCoCreateInstance = ole32.NewProc("CoCreateInstance")
+	pCoUninitialize   = ole32.NewProc("CoUninitialize")
 	pSHGetFolderPathW = shell32.NewProc("SHGetFolderPathW")
 
 	clsidShellLink  = guid{0x00021401, 0, 0, [8]byte{0xC0, 0, 0, 0, 0, 0, 0, 0x46}}
@@ -262,8 +263,13 @@ func desktopDir() string {
 	return syscall.UTF16ToString(buf)
 }
 
-// Crée (ou remplace) un raccourci .lnk. À appeler depuis le fil de la fenêtre (COM y est initialisé).
-func createShortcut(lnk, target, icon string) error {
+// Crée (ou remplace) un raccourci .lnk, depuis n'importe quel fil.
+func createShortcut(lnk, target, args, icon string) error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if r, _, _ := pCoInitializeEx.Call(0, 0x2); int32(r) >= 0 {
+		defer pCoUninitialize.Call()
+	}
 	fail := func(step string, r uintptr) error {
 		return fmt.Errorf("création du raccourci : %s (code 0x%X)", step, uint32(r))
 	}
@@ -273,9 +279,9 @@ func createShortcut(lnk, target, icon string) error {
 	}
 	defer comCall(link, 2)
 	for _, c := range []struct {
-		method int // IShellLinkW : 20 SetPath, 9 SetWorkingDirectory, 17 SetIconLocation
+		method int // IShellLinkW : 20 SetPath, 9 SetWorkingDirectory, 11 SetArguments, 17 SetIconLocation
 		text   string
-	}{{20, target}, {9, filepath.Dir(target)}, {17, icon}} {
+	}{{20, target}, {9, filepath.Dir(target)}, {11, args}, {17, icon}} {
 		if r := comCall(link, c.method, unsafe.Pointer(wstr(c.text)), nil); int32(r) < 0 {
 			return fail(c.text, r)
 		}

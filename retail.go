@@ -7,6 +7,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/md5"
 	"encoding/hex"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"unicode/utf16"
 )
 
 // Index CASC : compartiment (dossier + 2 premiers caractères) et génération.
@@ -269,6 +271,77 @@ func retailShortcut() string {
 	return filepath.Join(d, gameRetail.Folder+".lnk")
 }
 
+// Fichiers ajoutés au jeu (modèles, textures) : files\ et la liste mappings\ que Burralis lit pour les charger.
+const (
+	modFiles    = "_retail_/files/"
+	modMappings = "_retail_/mappings/"
+)
+
+// Burralis ne charge les fichiers ajoutés qu'avec cette option ; "" si le serveur n'en distribue pas.
+func retailArgs(m *Manifest) string {
+	for _, f := range m.Files {
+		if strings.HasPrefix(strings.ToLower(f.P), modMappings) {
+			return "--mods Add"
+		}
+	}
+	return ""
+}
+
+// Retire les fichiers ajoutés que le serveur ne distribue plus : une ancienne liste mappings\ serait
+// toujours chargée. Seuls ceux que le launcher a installés ou contrôlés (présents dans st) sont touchés.
+// true = st a changé.
+func removeOldMods(dir string, files []FileEntry, st map[string]stateEntry) bool {
+	keep := map[string]bool{}
+	for _, f := range files {
+		keep[strings.ToLower(f.P)] = true
+	}
+	changed := false
+	for p := range st {
+		l := strings.ToLower(p)
+		if keep[l] || strings.Contains(p, "..") || !strings.HasPrefix(l, modFiles) && !strings.HasPrefix(l, modMappings) {
+			continue
+		}
+		// fichier utilisé par le jeu : nouvel essai au prochain contrôle
+		if err := os.Remove(filepath.Join(dir, filepath.FromSlash(p))); err == nil || os.IsNotExist(err) {
+			delete(st, p)
+			changed = true
+		}
+	}
+	return changed
+}
+
+// Un raccourci .lnk garde ses options en UTF-16. args vide : il ne doit pas charger de fichiers ajoutés.
+func shortcutUpToDate(lnk []byte, args string) bool {
+	has := func(s string) bool {
+		var b []byte
+		for _, c := range utf16.Encode([]rune(s)) {
+			b = append(b, byte(c), byte(c>>8))
+		}
+		return bytes.Contains(lnk, b)
+	}
+	if args == "" {
+		return !has("--mods")
+	}
+	return has(args)
+}
+
+// Met à jour le raccourci d'un joueur qui l'a déjà (créé par la version 1.3, sans option).
+func refreshShortcut(lnk, dir string, m *Manifest) error {
+	if lnk == "" || m.Exe == "" {
+		return nil
+	}
+	b, err := os.ReadFile(lnk)
+	if os.IsNotExist(err) || err == nil && shortcutUpToDate(b, retailArgs(m)) {
+		return nil
+	}
+	return writeShortcut(lnk, dir, m)
+}
+
+func writeShortcut(lnk, dir string, m *Manifest) error {
+	exe := filepath.Join(dir, filepath.FromSlash(m.Exe))
+	return createShortcut(lnk, exe, retailArgs(m), filepath.Join(filepath.Dir(exe), "Wow.exe"))
+}
+
 // Règle le portail et la langue, puis crée le raccourci du bureau vers le lanceur Retail. Le joueur le
 // démarre lui-même : lancé par ce launcher, qui n'est pas signé, il s'arrête (« Signature verification
 // failed: InvalidSignature »).
@@ -298,5 +371,5 @@ func setupRetail(dir string, m *Manifest, clearCache bool) error {
 	if lnk == "" {
 		return errors.New("bureau introuvable")
 	}
-	return createShortcut(lnk, filepath.Clean(exe), filepath.Join(game, "Wow.exe"))
+	return writeShortcut(lnk, dir, m)
 }
