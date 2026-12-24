@@ -4,7 +4,8 @@
 //   C:\xampp\php\php.exe C:\xampp\htdocs\launcher\retail\generer_manifest_retail.php
 //
 // Le premier passage lit tout le client (environ 127 Go : compter plusieurs dizaines de minutes).
-// Les suivants ne relisent que les fichiers modifiés (empreintes gardées dans empreintes.json).
+// Les suivants ne relisent que les fichiers modifiés (empreintes gardées dans empreintes.json),
+// et toujours les modèles ajoutés (files, mappings) : voir $TOUJOURS.
 // Ne pas lancer le jeu depuis ce dossier client : il modifie les archives Data, que tous les
 // joueurs devraient alors retélécharger. Se servir d'une autre copie pour jouer.
 declare(strict_types=1);
@@ -28,6 +29,9 @@ $EXCLUS = '#^(_retail_/(wtf|logs|cache|errors|screenshots|gpucache)/|_retail_/in
         . '|data/.*/shmem$|.*\.(lru|azdl|tmp|bak)$)#';
 // modifiés par le client en jouant : le launcher les contrôle autrement (voir retail.go)
 $VARIABLES = '#^data/(data|ecache|wow)/#';
+// toujours relus : nos zips donnent la même date à tous les fichiers, un modèle remplacé par un autre
+// de même taille passerait inaperçu
+$TOUJOURS = '#^_retail_/(files|mappings)/#';
 // ------------------------------
 
 $root = rtrim(str_replace('\\', '/', $CLIENT), '/');
@@ -70,10 +74,11 @@ if (in_array('--liste', $argv, true)) {   // aperçu sans calculer les empreinte
 $files = []; $new = []; $done = 0; $saved = time();
 foreach ($list as $rel => [$size, $mtime]) {
     $c = $cache[$rel] ?? null;
-    if ($c && $c[0] === $size && $c[1] === $mtime) {
+    $connu = $c && $c[0] === $size && $c[1] === $mtime;
+    if ($connu && !preg_match($TOUJOURS, strtolower($rel))) {
         $h = $c[2];
     } else {
-        printf("[%3d %%] %s\n", $total ? (int)($done * 100 / $total) : 0, $rel);
+        if (!$connu) printf("[%3d %%] %s\n", $total ? (int)($done * 100 / $total) : 0, $rel);
         $h = md5_file("$root/$rel");
         clearstatcache(true, "$root/$rel");
         if ($h === false || filesize("$root/$rel") !== $size) {
@@ -89,6 +94,8 @@ foreach ($list as $rel => [$size, $mtime]) {
     $files[] = $f;
 }
 ecrire($cacheFile, $new);
+$avant = is_file(__DIR__ . '/manifest.json') ? (json_decode((string)file_get_contents(__DIR__ . '/manifest.json'), true) ?: []) : [];
+$avant = array_column($avant['files'] ?? [], 'h', 'p');
 ecrire(__DIR__ . '/manifest.json', [
     'name' => 'Azimov Retail', 'version' => $VERSION, 'exe' => $EXE, 'portal' => $PORTAL, 'build' => $build,
     'locale' => $LOCALE, 'base' => 'client/', 'total' => $total, 'delete' => $DELETE, 'files' => $files,
@@ -97,7 +104,15 @@ ecrire(__DIR__ . '/manifest.json', [
 if (!is_file(__DIR__ . '/.htaccess')) {
     file_put_contents(__DIR__ . '/.htaccess', "<Files \"manifest.json\">\n  Require all granted\n</Files>\n<Files \"empreintes.json\">\n  Require all denied\n</Files>\n");
 }
-echo "OK : manifest.json\n";
+$apres = array_column($files, 'h', 'p');
+$ajoutes = array_diff_key($apres, $avant);
+$retires = array_diff_key($avant, $apres);
+$modifies = array_diff_assoc(array_intersect_key($apres, $avant), $avant);
+foreach (['ajouté' => $ajoutes, 'modifié' => $modifies, 'retiré' => $retires] as $quoi => $l) {
+    foreach (array_slice(array_keys($l), 0, 20) as $rel) echo "$quoi : $rel\n";
+    if (count($l) > 20) printf("... et %d autres\n", count($l) - 20);
+}
+printf("OK : manifest.json (%d ajoutés, %d modifiés, %d retirés)\n", count($ajoutes), count($modifies), count($retires));
 
 function ecrire(string $f, array $data): void
 {

@@ -271,6 +271,17 @@ func TestMods(t *testing.T) {
 	if !exists(p("files/item/a.blp")) || !exists(p("files/item/perso.blp")) || !exists(p("mappings/perso.txt")) {
 		t.Fatal("fichier à garder supprimé")
 	}
+	// modèle remplacé sur le serveur par un autre de même taille : l'empreinte du manifeste suffit à le voir
+	files["_retail_/files/item/a.blp"] = "z"
+	build()
+	e.refresh(false)
+	if len(e.missing) != 1 {
+		t.Fatal(e.missing)
+	}
+	e.Download()
+	if readFile(t, p("files/item/a.blp")) != "z" {
+		t.Fatal("modèle de même taille non remplacé")
+	}
 	if retailArgs(&m) != "--mods Add" || retailArgs(&Manifest{}) != "" {
 		t.Fatal("retailArgs")
 	}
