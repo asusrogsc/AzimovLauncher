@@ -213,3 +213,65 @@ func TestOwnClient(t *testing.T) {
 		t.Fatalf("installé par le launcher : %v", e.missing)
 	}
 }
+
+// Fichiers ajoutés (files\ et mappings\) : installés, mis à jour, retirés avec le serveur, sans toucher
+// à ceux que le joueur a posés lui-même.
+func TestMods(t *testing.T) {
+	files := map[string]string{
+		"_retail_/Lanceur.exe":           "exe",
+		"_retail_/files/item/a.blp":      "a",
+		"_retail_/files/item/b.blp":      "b",
+		"_retail_/mappings/azimov.txt":   "1;item/a.blp",
+		"_retail_/mappings/azimov_2.txt": "2;item/b.blp",
+	}
+	var m Manifest
+	build := func() {
+		m = Manifest{Exe: "_retail_/Lanceur.exe", Portal: "exemple.test", Base: "client/"}
+		for p, b := range files {
+			h := md5.Sum([]byte(b))
+			m.Files = append(m.Files, FileEntry{P: p, S: int64(len(b)), H: hex.EncodeToString(h[:])})
+		}
+	}
+	build()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/r/manifest.json", func(w http.ResponseWriter, r *http.Request) { json.NewEncoder(w).Encode(m) })
+	mux.HandleFunc("/r/client/", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "f", time.Now(), strings.NewReader(files[r.URL.Path[len("/r/client/"):]]))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	t.Setenv("APPDATA", t.TempDir())
+	e := NewEngine(&Game{ID: "retail", Retail: true, ManifestURL: srv.URL + "/r/manifest.json"}, nil)
+	dir := t.TempDir()
+	e.settings.GameDir = dir
+	p := func(rel string) string { return filepath.Join(dir, "_retail_", filepath.FromSlash(rel)) }
+	e.refresh(false)
+	e.Download()
+	if s := e.Snapshot(); s.Phase != PhaseReady || readFile(t, p("files/item/b.blp")) != "b" {
+		t.Fatal(s.Phase, s.Status)
+	}
+	os.WriteFile(p("files/item/perso.blp"), []byte("perso"), 0o644)
+	os.WriteFile(p("mappings/perso.txt"), []byte("perso"), 0o644)
+
+	files["_retail_/mappings/azimov.txt"] = "1;item/a.blp;"
+	delete(files, "_retail_/files/item/b.blp")
+	delete(files, "_retail_/mappings/azimov_2.txt")
+	build()
+	e.refresh(true) // le retrait a aussi lieu avec « Vérifier les fichiers »
+	if len(e.missing) != 1 || e.missing[0].P != "_retail_/mappings/azimov.txt" {
+		t.Fatal(e.missing)
+	}
+	e.Download()
+	if s := e.Snapshot(); s.Phase != PhaseReady || readFile(t, p("mappings/azimov.txt")) != "1;item/a.blp;" {
+		t.Fatal(s.Phase, s.Status)
+	}
+	if exists(p("files/item/b.blp")) || exists(p("mappings/azimov_2.txt")) {
+		t.Fatal("fichier retiré du serveur conservé")
+	}
+	if !exists(p("files/item/a.blp")) || !exists(p("files/item/perso.blp")) || !exists(p("mappings/perso.txt")) {
+		t.Fatal("fichier à garder supprimé")
+	}
+	if retailArgs(&m) != "--mods Add" || retailArgs(&Manifest{}) != "" {
+		t.Fatal("retailArgs")
+	}
+}

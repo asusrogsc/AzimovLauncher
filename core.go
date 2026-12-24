@@ -24,7 +24,7 @@ import (
 )
 
 // Version du launcher : doit suivre $LAUNCHER_VERSION de generer_manifest.php.
-const AppVersion = "1.3.0"
+const AppVersion = "1.4.0"
 
 const (
 	downloadWorkers = 3
@@ -443,6 +443,9 @@ func (e *Engine) check(m *Manifest, fullCheck bool) {
 		list = gameFiles(m.Files)
 		ready = "Ton client " + m.Build + " déjà installé est utilisé tel quel."
 	}
+	if e.game.Retail && removeOldMods(dir, m.Files, st) {
+		saveState(dir, st)
+	}
 	if fullCheck {
 		st = map[string]stateEntry{}
 	}
@@ -541,6 +544,11 @@ func (e *Engine) check(m *Manifest, fullCheck bool) {
 
 	switch {
 	case len(missing) == 0:
+		if e.game.Retail {
+			if err := refreshShortcut(retailShortcut(), dir, m); err != nil {
+				ready = "Raccourci du bureau à refaire : clique sur le bouton pour le recréer."
+			}
+		}
 		e.set(func(s *Snapshot) {
 			s.Phase, s.Status, s.Detail, s.Busy, s.Progress, s.ToDownload = PhaseReady, "Le jeu est à jour. Bon jeu !", ready, false, 1, 0
 		})
