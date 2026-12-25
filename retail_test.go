@@ -282,6 +282,14 @@ func TestMods(t *testing.T) {
 	if readFile(t, p("files/item/a.blp")) != "z" {
 		t.Fatal("modèle de même taille non remplacé")
 	}
+	// fichier vide (Data\\wow\\.residency…) : rien à télécharger, mais il doit être créé
+	files["Data/wow/.vide"] = ""
+	build()
+	e.refresh(false)
+	e.Download()
+	if s := e.Snapshot(); s.Phase != PhaseReady || !exists(filepath.Join(dir, "Data", "wow", ".vide")) {
+		t.Fatal(s.Phase, s.Status)
+	}
 	if retailArgs(&m) != "--mods Add" || retailArgs(&Manifest{}) != "" {
 		t.Fatal("retailArgs")
 	}
