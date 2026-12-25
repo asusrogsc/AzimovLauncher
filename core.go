@@ -24,7 +24,7 @@ import (
 )
 
 // Version du launcher : doit suivre $LAUNCHER_VERSION de generer_manifest.php.
-const AppVersion = "1.4.0"
+const AppVersion = "1.4.1"
 
 const (
 	downloadWorkers = 3
@@ -809,6 +809,9 @@ func downloadOnce(ctx context.Context, u, part string, f FileEntry, done *int64)
 		}
 	}
 	if have == f.S {
+		if f.S == 0 { // fichier vide : rien à recevoir, mais il doit exister
+			return os.WriteFile(part, nil, 0o644)
+		}
 		return nil
 	}
 	rctx, rcancel := context.WithCancel(ctx)
