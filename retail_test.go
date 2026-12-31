@@ -49,7 +49,7 @@ func TestRetail(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	t.Setenv("APPDATA", t.TempDir())
-	e := NewEngine(&Game{ID: "retail", Retail: true, ManifestURL: srv.URL + "/r/manifest.json"}, nil)
+	e := NewEngine(&Game{ManifestURL: srv.URL + "/r/manifest.json"}, nil)
 	dir := t.TempDir()
 	e.settings.GameDir = dir
 	data := filepath.Join(dir, "Data", "data")
@@ -105,7 +105,7 @@ func TestRetailConfig(t *testing.T) {
 	cfg := filepath.Join(game, "WTF", "Config.wtf")
 	os.WriteFile(cfg, []byte("SET portal \"EU\"\r\nSET Sound_MusicVolume \"0.4\"\r\n"), 0o644)
 	os.WriteFile(filepath.Join(game, "l.sh"), nil, 0o755)
-	if err := setupRetail(dir, &Manifest{Exe: "_retail_/l.sh", Portal: "exemple.test"}, true); err == nil || err.Error() != "bureau introuvable" {
+	if err := setupGame(dir, &Manifest{Exe: "_retail_/l.sh", Portal: "exemple.test"}, true); err == nil || err.Error() != "bureau introuvable" {
 		t.Fatal(err)
 	}
 	if c := readFile(t, cfg); strings.Contains(c, "EU") || !strings.Contains(c, `SET portal "exemple.test"`) || !strings.Contains(c, "MusicVolume") {
@@ -117,24 +117,54 @@ func TestRetailConfig(t *testing.T) {
 	}
 }
 
-// Les réglages de la version 1.2 sont repris, et les deux jeux ne s'écrasent pas.
+// Le dossier Retail choisi avec une version 1.3 à 1.4.1 est repris ; celui du Cataclysm est ignoré et refusé.
 func TestSettings(t *testing.T) {
 	t.Setenv("APPDATA", t.TempDir())
 	os.MkdirAll(filepath.Dir(settingsPath()), 0o755)
-	os.WriteFile(settingsPath(), []byte(`{"dir":"C:\\Cata","clearCache":false}`), 0o644)
-	if s := loadSettings(gameCata); s.GameDir != `C:\Cata` || s.ClearCache {
+	os.WriteFile(settingsPath(), []byte(`{"dir":"C:\\Cata","clearCache":true,"retail":{"dir":"D:\\Retail","clearCache":false},"game":"cata"}`), 0o644)
+	if s := loadSettings(game); s.GameDir != `D:\Retail` || s.ClearCache {
 		t.Fatal(s)
 	}
-	saveSettings(gameRetail, Settings{GameDir: `D:\Retail`, ClearCache: true})
-	if s := loadSettings(gameCata); s.GameDir != `C:\Cata` || s.ClearCache {
+	os.WriteFile(settingsPath(), []byte(`{"dir":"C:\\Cata","clearCache":false}`), 0o644) // 1.2 : Cataclysm seul
+	if s := loadSettings(game); strings.Contains(s.GameDir, "Cata") || !s.ClearCache {
 		t.Fatal(s)
 	}
-	if s := loadSettings(gameRetail); s.GameDir != `D:\Retail` || !s.ClearCache {
+	saveSettings(Settings{GameDir: `E:\Jeu`})
+	if s := loadSettings(game); s.GameDir != `E:\Jeu` || s.ClearCache {
 		t.Fatal(s)
 	}
-	es := newEngines(nil, gameCata, gameRetail)
-	if es[1].refuseDir(`C:\Cata`) == "" || es[1].refuseDir(t.TempDir()) != "" {
+	cata, retail := t.TempDir(), t.TempDir()
+	os.MkdirAll(filepath.Join(cata, "Data"), 0o755)
+	os.MkdirAll(filepath.Join(retail, "Data"), 0o755)
+	os.MkdirAll(filepath.Join(retail, "_retail_"), 0o755)
+	if refuseDir(cata) == "" || refuseDir(filepath.Join(retail, "_retail_")) == "" || refuseDir(retail) != "" || refuseDir(t.TempDir()) != "" {
 		t.Fatal("refuseDir")
+	}
+}
+
+// Mise à jour du launcher : seulement une version plus récente, et rien si le fichier est absent.
+func TestNewLauncher(t *testing.T) {
+	body := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if body == "" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte(body))
+	}))
+	defer srv.Close()
+	t.Setenv("APPDATA", t.TempDir())
+	e := NewEngine(&Game{LauncherURL: srv.URL + "/launcher/manifest.json"}, nil)
+	for b, want := range map[string]bool{
+		"":             false,
+		`{"files":[]}`: false,
+		`{"launcher":{"version":"` + AppVersion + `","url":"a.exe","h":"x","s":1}}`: false,
+		`{"launcher":{"version":"99.0.0","url":"a.exe","h":"x","s":1}}`:             true,
+	} {
+		body = b
+		if got := e.newLauncher() != nil; got != want {
+			t.Fatalf("%q : %v", b, got)
+		}
 	}
 }
 
@@ -175,7 +205,7 @@ func TestOwnClient(t *testing.T) {
 		os.WriteFile(filepath.Join(dir, ".build.info"), []byte(info(version, tags)), 0o644)
 		os.WriteFile(filepath.Join(dir, "_retail_", "Wow.exe"), []byte("wow"), 0o644)
 		os.WriteFile(filepath.Join(dir, "Data", "data", "data.000"), []byte(data), 0o644)
-		e := NewEngine(&Game{ID: "retail", Retail: true, ManifestURL: srv.URL + "/r/manifest.json"}, nil)
+		e := NewEngine(&Game{ManifestURL: srv.URL + "/r/manifest.json"}, nil)
 		e.settings.GameDir = dir
 		e.refresh(false)
 		return e, dir
@@ -241,7 +271,7 @@ func TestMods(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	t.Setenv("APPDATA", t.TempDir())
-	e := NewEngine(&Game{ID: "retail", Retail: true, ManifestURL: srv.URL + "/r/manifest.json"}, nil)
+	e := NewEngine(&Game{ManifestURL: srv.URL + "/r/manifest.json"}, nil)
 	dir := t.TempDir()
 	e.settings.GameDir = dir
 	p := func(rel string) string { return filepath.Join(dir, "_retail_", filepath.FromSlash(rel)) }

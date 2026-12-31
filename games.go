@@ -1,4 +1,4 @@
-// Jeux proposés par le launcher (Cataclysm, Retail) : adresses, launcher.ini et réglages du joueur.
+// Le jeu : adresses, launcher.ini et réglages du joueur.
 package main
 
 import (
@@ -11,13 +11,10 @@ import (
 )
 
 type Game struct {
-	ID          string
-	Name        string // nom affiché
-	Tab         string // libellé de l'onglet
-	Realm       string // nom du royaume tant que api.php n'a pas répondu
-	Folder      string // dossier d'installation par défaut
-	Retail      bool
-	ManifestURL string
+	Name        string // nom affiché, nom du royaume tant que api_retail.php n'a pas répondu
+	Folder      string // dossier d'installation par défaut et nom du raccourci
+	LauncherURL string // version du launcher à proposer aux joueurs
+	ManifestURL string // fichiers du client
 	APIURL      string
 	SiteURL     string
 	VoteURL     string
@@ -26,25 +23,18 @@ type Game struct {
 }
 
 // Adresses par défaut (modifiables avec launcher.ini à côté de l'exe).
-var (
-	gameCata = &Game{
-		ID: "cata", Name: "Cataclysm", Tab: "CATACLYSM 4.3.4", Realm: "Azimov", Folder: "Azimov Online",
-		ManifestURL: "http://163.172.102.172/launcher/manifest.json",
-		APIURL:      "http://163.172.102.172/api.php",
-		SiteURL:     "http://163.172.102.172/",
-		DiscordURL:  "https://discord.gg/hYSxUaxaxN",
-	}
-	gameRetail = &Game{
-		ID: "retail", Name: "Retail", Tab: "RETAIL MIDNIGHT", Realm: "Azimov Retail", Folder: "Azimov Retail", Retail: true,
-		ManifestURL: "http://163.172.102.172/launcher/retail/manifest.json",
-		APIURL:      "http://163.172.102.172/api_retail.php",
-		SiteURL:     "http://163.172.102.172/",
-		DiscordURL:  "https://discord.gg/hYSxUaxaxN",
-	}
-)
+var game = &Game{
+	Name: "Azimov Retail", Folder: "Azimov Retail",
+	LauncherURL: "http://163.172.102.172/launcher/manifest.json",
+	ManifestURL: "http://163.172.102.172/launcher/retail/manifest.json",
+	APIURL:      "http://163.172.102.172/api_retail.php",
+	SiteURL:     "http://163.172.102.172/",
+	DiscordURL:  "https://discord.gg/hYSxUaxaxN",
+}
 
-// launcher.ini (facultatif, à côté de l'exe) : manifest=, api=, site=, vote=, register=, discord=
-// Les mêmes clés précédées de « retail_ » concernent le Retail.
+// launcher.ini (facultatif, à côté de l'exe) : launcher=, retail_manifest=, retail_api=, retail_site=,
+// retail_vote=, retail_register=, retail_discord=. Les clés sans « retail_ » des versions 1.4.1 et avant
+// concernaient le Cataclysm : elles sont ignorées.
 func loadIni() {
 	f, err := os.Open(filepath.Join(exeDir(), "launcher.ini"))
 	if err != nil {
@@ -62,23 +52,21 @@ func loadIni() {
 			continue
 		}
 		k, v = strings.ToLower(strings.TrimSpace(k)), strings.TrimSpace(v)
-		g := gameCata
-		if rest, found := strings.CutPrefix(k, "retail_"); found {
-			g, k = gameRetail, rest
-		}
 		switch k {
-		case "manifest":
-			g.ManifestURL = v
-		case "api":
-			g.APIURL = v
-		case "site":
-			g.SiteURL = v
-		case "vote":
-			g.VoteURL = v
-		case "register":
-			g.RegisterURL = v
-		case "discord":
-			g.DiscordURL = v
+		case "launcher":
+			game.LauncherURL = v
+		case "retail_manifest":
+			game.ManifestURL = v
+		case "retail_api":
+			game.APIURL = v
+		case "retail_site":
+			game.SiteURL = v
+		case "retail_vote":
+			game.VoteURL = v
+		case "retail_register":
+			game.RegisterURL = v
+		case "retail_discord":
+			game.DiscordURL = v
 		}
 	}
 }
@@ -90,18 +78,10 @@ type Settings struct {
 	ClearCache bool   `json:"clearCache"`
 }
 
-// settings.json : les réglages Cataclysm restent à la racine, comme avant la version 1.3.
+// settings.json : les réglages sont sous « retail », comme dans les versions 1.3 à 1.4.1 (le dossier déjà
+// choisi par le joueur est donc repris) ; ceux du Cataclysm, à la racine, ne sont plus lus.
 type settingsFile struct {
-	Settings
-	Retail   Settings `json:"retail"`
-	LastGame string   `json:"game"`
-}
-
-func (f *settingsFile) of(g *Game) *Settings {
-	if g.Retail {
-		return &f.Retail
-	}
-	return &f.Settings
+	Retail Settings `json:"retail"`
 }
 
 var settingsMu sync.Mutex
@@ -115,26 +95,20 @@ func settingsPath() string {
 }
 
 func readSettings() settingsFile {
-	f := settingsFile{Settings: Settings{ClearCache: true}, Retail: Settings{ClearCache: true}}
+	f := settingsFile{Retail: Settings{ClearCache: true}}
 	if b, err := os.ReadFile(settingsPath()); err == nil {
 		json.Unmarshal(b, &f)
 	}
 	return f
 }
 
-func updateSettings(fn func(*settingsFile)) {
+func saveSettings(s Settings) {
 	settingsMu.Lock()
 	defer settingsMu.Unlock()
-	f := readSettings()
-	fn(&f)
 	p := settingsPath()
 	os.MkdirAll(filepath.Dir(p), 0o755)
-	b, _ := json.MarshalIndent(f, "", "  ")
+	b, _ := json.MarshalIndent(settingsFile{Retail: s}, "", "  ")
 	os.WriteFile(p, b, 0o644)
-}
-
-func saveSettings(g *Game, s Settings) {
-	updateSettings(func(f *settingsFile) { *f.of(g) = s })
 }
 
 func exists(p string) bool {
@@ -148,10 +122,10 @@ func loadSettings(g *Game) Settings {
 	settingsMu.Lock()
 	f := readSettings()
 	settingsMu.Unlock()
-	s := *f.of(g)
+	s := f.Retail
 	if s.GameDir == "" {
 		// l'exe est posé dans un client existant ? on l'utilise
-		if d := exeDir(); exists(filepath.Join(d, "Data")) && isRetailDir(d) == g.Retail {
+		if d := exeDir(); exists(filepath.Join(d, "Data")) && isRetailDir(d) {
 			s.GameDir = d
 		} else {
 			s.GameDir = filepath.Join(os.Getenv("SystemDrive")+`\`, "Jeux", g.Folder)
@@ -161,20 +135,12 @@ func loadSettings(g *Game) Settings {
 }
 
 // Dossier choisi par le joueur : "" = accepté, sinon la raison du refus.
-// Les deux clients ont chacun un dossier Data : ils ne doivent jamais être mélangés.
-func (e *Engine) refuseDir(dir string) string {
-	for _, o := range e.others {
-		if strings.EqualFold(filepath.Clean(o.gameDir()), filepath.Clean(dir)) {
-			return "Ce dossier est déjà utilisé par " + o.game.Name + ". Choisis un dossier différent pour chaque jeu."
-		}
+// Un client Cataclysm a lui aussi un dossier Data : les deux ne doivent jamais être mélangés.
+func refuseDir(dir string) string {
+	if !isRetailDir(dir) && exists(filepath.Join(dir, "Data")) {
+		return "Ce dossier contient un autre client. Choisis un dossier vide."
 	}
-	if !e.game.Retail && isRetailDir(dir) {
-		return "Ce dossier contient un client Retail. Choisis un autre dossier pour Cataclysm."
-	}
-	if e.game.Retail && !isRetailDir(dir) && exists(filepath.Join(dir, "Data")) {
-		return "Ce dossier contient un autre client. Choisis un dossier vide pour le Retail."
-	}
-	if e.game.Retail && strings.EqualFold(filepath.Base(dir), "_retail_") {
+	if strings.EqualFold(filepath.Base(dir), "_retail_") {
 		return "Choisis le dossier qui contient « _retail_ », pas « _retail_ » lui-même."
 	}
 	return ""

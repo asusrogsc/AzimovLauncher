@@ -48,7 +48,6 @@ const (
 	hotChange
 	hotVerify
 	hotCache
-	hotTab // hotTab + i = onglet du jeu n° i
 )
 
 type hot struct {
@@ -59,8 +58,7 @@ type hot struct {
 type UI struct {
 	hwnd     uintptr
 	scale    float32
-	eng      *Engine   // jeu affiché
-	engs     []*Engine // un moteur par jeu, dans l'ordre des onglets
+	eng      *Engine
 	bgImg    uintptr
 	logoImg  uintptr
 	bgCache  uintptr // fond déjà mis à l'échelle (taille fenêtre)
@@ -201,25 +199,20 @@ func (u *UI) draw(g *gfx) {
 	}
 	g.text(ver, fBody, 12.5, fontRegular, rectF{baseW - 420, 44, 400, 20}, 0xCCFFFFFF, textOpt{align: alignFar})
 
-	u.drawTabs(g)
-
 	// ---- panneau statut
 	u.panel(g, rectF{36, 210, 370, 280})
 	g.text("STATUT DU ROYAUME", fTitle, 19, fontRegular, rectF{64, 232, 330, 30}, colInk, textOpt{valign: alignCenter})
 	g.line(64, 270, 378, 270, 0x40000000, 1)
 	srv := s.Server
-	realm, auth, world, online, rl := strings.ToUpper(u.eng.game.Realm), false, false, -1, ""
+	realm, auth, world, online := strings.ToUpper(u.eng.game.Name), false, false, -1
 	if srv != nil {
 		if srv.Realm != "" {
 			realm = strings.ToUpper(srv.Realm)
 		}
-		auth, world, rl = srv.Auth, srv.World, srv.Realmlist
+		auth, world = srv.Auth, srv.World
 		if srv.Online != nil {
 			online = *srv.Online
 		}
-	}
-	if rl == "" && s.Manifest != nil {
-		rl = s.Manifest.Realmlist
 	}
 	g.text(realm, fTitle, 17, fontRegular, rectF{64, 284, 330, 26}, colInk, textOpt{valign: alignCenter})
 	u.stateLine(g, 324, auth, "Connexion en ligne", "Connexion hors ligne", srv == nil)
@@ -233,34 +226,32 @@ func (u *UI) draw(g *gfx) {
 		ow := g.measure(itoa(online), fTitle, 30, fontRegular)
 		g.text(lbl, fBody, 16, fontRegular, rectF{64 + ow + 8, 396, 260, 34}, colInk, textOpt{valign: alignCenter})
 	}
-	if u.eng.game.Retail {
-		if s.Manifest != nil && s.Manifest.Build != "" {
-			g.text("Client "+s.Manifest.Build, fBody, 13, fontRegular, rectF{64, 446, 330, 22}, colInkSoft, textOpt{valign: alignCenter})
-		}
-	} else if rl != "" {
-		g.text("set realmlist "+rl, fBody, 13, fontRegular, rectF{64, 446, 330, 22}, colInkSoft, textOpt{valign: alignCenter})
+	if s.Manifest != nil && s.Manifest.Build != "" {
+		g.text("Client "+s.Manifest.Build, fBody, 13, fontRegular, rectF{64, 446, 330, 22}, colInkSoft, textOpt{valign: alignCenter})
 	}
 
 	// ---- panneau actualités
-	u.panel(g, rectF{426, 210, 718, 280})
-	g.text("ACTUALITÉS", fTitle, 19, fontRegular, rectF{454, 232, 660, 30}, colInk, textOpt{valign: alignCenter})
-	g.line(454, 270, 1116, 270, 0x40000000, 1)
+	const newsTop, newsMax = 96, 3
+	u.panel(g, rectF{426, newsTop, 718, 490 - newsTop})
+	g.text("ACTUALITÉS", fTitle, 19, fontRegular, rectF{454, newsTop + 22, 660, 30}, colInk, textOpt{valign: alignCenter})
+	g.line(454, newsTop+60, 1116, newsTop+60, 0x40000000, 1)
 	if srv != nil && len(srv.News) > 0 {
-		y := float32(282)
-		for i, n := range srv.News {
-			if i >= 2 {
-				break
-			}
+		news := srv.News
+		if len(news) > newsMax {
+			news = news[:newsMax]
+		}
+		y := float32(newsTop + 74)
+		for i, n := range news {
 			g.text(n.Date, fBody, 13, fontRegular, rectF{454, y, 660, 18}, colInkSoft, textOpt{})
 			g.text(strings.ToUpper(n.Title), fTitle, 15, fontRegular, rectF{454, y + 18, 660, 24}, colInk, textOpt{valign: alignCenter})
 			g.text(n.Text, fBody, 14.5, fontRegular, rectF{454, y + 44, 660, 42}, colInk, textOpt{wrap: true})
-			if i == 0 {
-				g.line(454, y+96, 1116, y+96, 0x26000000, 1)
+			if i < len(news)-1 {
+				g.line(454, y+94, 1116, y+94, 0x26000000, 1)
 			}
 			y += 104
 		}
 	} else {
-		g.text("Aucune actualité pour le moment.", fBody, 15, fontRegular, rectF{454, 290, 660, 30}, colInkSoft, textOpt{})
+		g.text("Aucune actualité pour le moment.", fBody, 15, fontRegular, rectF{454, newsTop + 80, 660, 30}, colInkSoft, textOpt{})
 	}
 
 	// ---- barre du bas
@@ -272,8 +263,8 @@ func (u *UI) draw(g *gfx) {
 	if status == "" {
 		status = "Chargement…"
 	}
-	if u.eng.game.Retail && s.Phase == PhaseReady {
-		if exists(retailShortcut()) {
+	if s.Phase == PhaseReady {
+		if exists(gameShortcut()) {
 			status = "Le jeu est à jour. Lance-le avec le raccourci « " + u.eng.game.Folder + " » de ton bureau."
 		} else {
 			status = "Le jeu est à jour. Crée le raccourci pour jouer."
@@ -319,7 +310,7 @@ func (u *UI) draw(g *gfx) {
 	}
 
 	// bouton principal
-	label := "JOUER"
+	label := "CRÉER LE RACCOURCI" // PhaseReady
 	enabled := true
 	switch s.Phase {
 	case PhaseConnecting, PhaseChecking, PhaseSelfUpdate, PhaseLaunching:
@@ -332,10 +323,6 @@ func (u *UI) draw(g *gfx) {
 		label = "PAUSE"
 	case PhaseError:
 		label = "RÉESSAYER"
-	case PhaseReady:
-		if u.eng.game.Retail {
-			label = "CRÉER LE RACCOURCI"
-		}
 	}
 	btn := rectF{872, 530, 256, 76}
 	top, bot := uint32(0xFFFBF8F1), uint32(0xFFD9D2C3)
@@ -368,11 +355,7 @@ func (u *UI) draw(g *gfx) {
 		g.line(cb.X+4, cb.Y+10, cb.X+8.5, cb.Y+15, colGold, 2.2)
 		g.line(cb.X+8.5, cb.Y+15, cb.X+16, cb.Y+5, colGold, 2.2)
 	}
-	cacheLabel := "Vider le cache au lancement"
-	if u.eng.game.Retail {
-		cacheLabel = "Vider aussi le cache du jeu"
-	}
-	g.text(cacheLabel, fBody, 14.5, fontRegular, rectF{904, 624, 230, 28}, u.hoverCol(hotCache, 0xDDFFFFFF, colWhite), textOpt{valign: alignCenter})
+	g.text("Vider aussi le cache du jeu", fBody, 14.5, fontRegular, rectF{904, 624, 230, 28}, u.hoverCol(hotCache, 0xDDFFFFFF, colWhite), textOpt{valign: alignCenter})
 	u.addHot(hotCache, rectF{872, 624, 262, 28})
 }
 
@@ -413,55 +396,19 @@ func (u *UI) stateLine(g *gfx, y float32, ok bool, on, off string, unknown bool)
 	g.text(txt, fBody, 16.5, fontRegular, rectF{100, y, 290, 26}, colInk, textOpt{valign: alignCenter})
 }
 
-// Onglets de choix du jeu, au-dessus des actualités.
-func (u *UI) drawTabs(g *gfx) {
-	const w, h, gap = 351, 44, 16
-	for i, e := range u.engs {
-		id := hotTab + hotID(i)
-		r := rectF{426 + float32(i)*(w+gap), 152, w, h}
-		active := e == u.eng
-		label := e.game.Tab
-		if s := e.Snapshot(); s.Phase == PhaseDownloading && s.Progress >= 0 {
-			label += fmt.Sprintf("  ·  %d %%", int(s.Progress*100))
-		}
-		if active {
-			g.fillRoundBrush(r, 10, g.gradient(r, 0xFFFBF8F1, 0xFFE4D3A6, false))
-			g.strokeRound(r, 10, colGold, 2)
-			g.text(label, fTitle, 17, fontRegular, r, colInk, textOpt{align: alignCenter, valign: alignCenter})
-			continue
-		}
-		g.fillRound(r, 10, colBar)
-		g.strokeRound(r, 10, u.hoverCol(id, 0x80E2C27A, colGold), 1.2)
-		g.text(label, fTitle, 17, fontRegular, r, u.hoverCol(id, colWhiteSoft, colWhite), textOpt{align: alignCenter, valign: alignCenter})
-		u.addHot(id, r)
-	}
-}
-
-func (u *UI) selectGame(i int) {
-	if i < 0 || i >= len(u.engs) || u.engs[i] == u.eng {
-		return
-	}
-	u.eng = u.engs[i]
-	updateSettings(func(f *settingsFile) { f.LastGame = u.eng.game.ID })
-}
-
 func (u *UI) changeDir() {
-	title := "Choisis le dossier d'installation d'Azimov Online (ou ton client Cataclysm 4.3.4 existant) :"
-	if u.eng.game.Retail {
-		title = "Choisis le dossier d'installation du Retail (vide, ou ton client Azimov Retail existant) :"
-	}
-	dir := browseFolder(u.hwnd, title)
+	dir := browseFolder(u.hwnd, "Choisis le dossier d'installation (vide, ou ton client Azimov Retail existant) :")
 	if dir == "" {
 		return
 	}
-	if why := u.eng.refuseDir(dir); why != "" {
-		msgBox(u.hwnd, why, "Azimov Online", MB_ICONWARNING)
+	if why := refuseDir(dir); why != "" {
+		msgBox(u.hwnd, why, "Azimov Retail", MB_ICONWARNING)
 		return
 	}
 	// un client Battle.net d'une autre version serait remplacé par celui du serveur
-	if m := u.eng.Snapshot().Manifest; u.eng.game.Retail && m != nil && m.Build != "" {
+	if m := u.eng.Snapshot().Manifest; m != nil && m.Build != "" {
 		if b := clientBuild(dir); b != "" && b != m.Build {
-			if msgBox(u.hwnd, "Ce dossier contient le client "+b+", mais le serveur utilise le "+m.Build+".\nL'installation remplacerait ses fichiers et il ne marcherait plus avec Battle.net.\n\nUtiliser ce dossier quand même ?", "Azimov Online", MB_YESNO|MB_ICONWARNING) != IDYES {
+			if msgBox(u.hwnd, "Ce dossier contient le client "+b+", mais le serveur utilise le "+m.Build+".\nL'installation remplacerait ses fichiers et il ne marcherait plus avec Battle.net.\n\nUtiliser ce dossier quand même ?", "Azimov Retail", MB_YESNO|MB_ICONWARNING) != IDYES {
 				return
 			}
 		}
@@ -470,25 +417,14 @@ func (u *UI) changeDir() {
 }
 
 func (u *UI) click(id hotID) {
-	if id >= hotTab {
-		u.selectGame(int(id - hotTab))
-		u.invalidate()
-		return
-	}
 	s := u.eng.Snapshot()
 	switch id {
 	case hotClose:
-		downloading := false
-		for _, e := range u.engs {
-			downloading = downloading || e.Snapshot().Phase == PhaseDownloading
-		}
-		if downloading {
-			if msgBox(u.hwnd, "Un téléchargement est en cours. Il reprendra au prochain lancement.\nQuitter quand même ?", "Azimov Online", MB_YESNO|MB_ICONWARNING) != IDYES {
+		if s.Phase == PhaseDownloading {
+			if msgBox(u.hwnd, "Un téléchargement est en cours. Il reprendra au prochain lancement.\nQuitter quand même ?", "Azimov Retail", MB_YESNO|MB_ICONWARNING) != IDYES {
 				return
 			}
-			for _, e := range u.engs {
-				e.Cancel()
-			}
+			u.eng.Cancel()
 		}
 		pPostMessageW.Call(u.hwnd, WM_CLOSE, 0, 0)
 	case hotMin:
@@ -513,14 +449,10 @@ func (u *UI) click(id hotID) {
 		switch s.Phase {
 		case PhaseReady:
 			if err := u.eng.Launch(); err != nil {
-				msgBox(u.hwnd, fmt.Sprintf("Impossible de lancer le jeu :\n%v\n\nEssaie « Vérifier les fichiers ».", err), "Azimov Online", MB_ICONERROR)
+				msgBox(u.hwnd, fmt.Sprintf("Impossible de préparer le jeu :\n%v\n\nEssaie « Vérifier les fichiers ».", err), "Azimov Retail", MB_ICONERROR)
 				return
 			}
-			if u.eng.game.Retail {
-				msgBox(u.hwnd, "Le raccourci « "+u.eng.game.Folder+" » est sur ton bureau.\nDouble-clique dessus pour jouer.\n\nRouvre ce launcher de temps en temps pour les mises à jour.", "Azimov Online", MB_OK)
-				break
-			}
-			pShowWindow.Call(u.hwnd, SW_MINIMIZE)
+			msgBox(u.hwnd, "Le raccourci « "+u.eng.game.Folder+" » est sur ton bureau.\nDouble-clique dessus pour jouer.\n\nRouvre ce launcher de temps en temps pour les mises à jour.", "Azimov Retail", MB_OK)
 		case PhaseNeedInstall, PhaseNeedUpdate:
 			go u.eng.Download()
 		case PhaseDownloading:
@@ -629,7 +561,7 @@ func createWindow(u *UI) bool {
 	sw, _, _ := pGetSystemMetrics.Call(SM_CXSCREEN)
 	sh, _, _ := pGetSystemMetrics.Call(SM_CYSCREEN)
 	x, y := (int(sw)-w)/2, (int(sh)-h)/2
-	hwnd, _, _ := pCreateWindowExW.Call(WS_EX_APPWINDOW, uintptr(unsafe.Pointer(cls)), uintptr(unsafe.Pointer(wstr("Azimov Online"))),
+	hwnd, _, _ := pCreateWindowExW.Call(WS_EX_APPWINDOW, uintptr(unsafe.Pointer(cls)), uintptr(unsafe.Pointer(wstr("Azimov Retail"))),
 		WS_POPUP|WS_MINIMIZEBOX|WS_SYSMENU, uintptr(x), uintptr(y), uintptr(w), uintptr(h), 0, 0, inst, 0)
 	if hwnd == 0 {
 		return false

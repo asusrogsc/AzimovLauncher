@@ -1,4 +1,4 @@
-// Azimov Online — launcher (Windows, Go sans dépendance).
+// Azimov Retail — launcher (Windows, Go sans dépendance).
 //
 // Compilation : voir build.bat (ou README.md).
 package main
@@ -40,7 +40,7 @@ func main() {
 	pCoInitializeEx.Call(0, 0x2) // STA (boîte de dialogue des dossiers)
 
 	if !gdipStart() {
-		msgBox(0, "GDI+ n'a pas pu démarrer.", "Azimov Online", MB_ICONERROR)
+		msgBox(0, "GDI+ n'a pas pu démarrer.", "Azimov Retail", MB_ICONERROR)
 		return
 	}
 	loadIni()
@@ -67,27 +67,18 @@ func main() {
 		fcache:  map[string]uintptr{},
 	}
 	ui = u
-	u.engs = newEngines(func() {
+	u.eng = NewEngine(game, func() {
 		if u.hwnd != 0 {
 			pPostMessageW.Call(u.hwnd, WM_APP, 0, 0)
 		}
-	}, gameCata, gameRetail)
-	u.eng = u.engs[0]
-	last := readSettings().LastGame
-	for _, e := range u.engs {
-		if e.game.ID == last {
-			u.eng = e
-		}
-	}
+	})
 	if !createWindow(u) {
-		msgBox(0, "Impossible de créer la fenêtre.", "Azimov Online", MB_ICONERROR)
+		msgBox(0, "Impossible de créer la fenêtre.", "Azimov Retail", MB_ICONERROR)
 		return
 	}
 	os.Remove(selfPath() + ".old")
-	for _, e := range u.engs {
-		e.StartServerInfo()
-		e.Start()
-	}
+	u.eng.StartServerInfo()
+	u.eng.Start()
 
 	var m msgT
 	for {

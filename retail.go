@@ -263,12 +263,12 @@ func gameFiles(files []FileEntry) []FileEntry {
 }
 
 // Raccourci du bureau avec lequel le joueur lance le Retail, "" si le bureau est introuvable.
-func retailShortcut() string {
+func gameShortcut() string {
 	d := desktopDir()
 	if d == "" {
 		return ""
 	}
-	return filepath.Join(d, gameRetail.Folder+".lnk")
+	return filepath.Join(d, game.Folder+".lnk")
 }
 
 // Fichiers ajoutés au jeu (modèles, textures) : files\ et la liste mappings\ que Burralis lit pour les charger.
@@ -345,16 +345,16 @@ func writeShortcut(lnk, dir string, m *Manifest) error {
 // Règle le portail et la langue, puis crée le raccourci du bureau vers le lanceur Retail. Le joueur le
 // démarre lui-même : lancé par ce launcher, qui n'est pas signé, il s'arrête (« Signature verification
 // failed: InvalidSignature »).
-func setupRetail(dir string, m *Manifest, clearCache bool) error {
+func setupGame(dir string, m *Manifest, clearCache bool) error {
 	if m.Portal == "" || m.Exe == "" {
-		return errors.New("manifeste Retail incomplet (portal ou exe)")
+		return errors.New("manifeste incomplet (portal ou exe)")
 	}
 	exe := filepath.Join(dir, filepath.FromSlash(m.Exe))
-	game := filepath.Dir(exe) // dossier _retail_
+	gameDir := filepath.Dir(exe) // dossier _retail_
 	if !exists(exe) {
 		return errors.New("fichier absent : " + exe)
 	}
-	cfg := filepath.Join(game, "WTF", "Config.wtf")
+	cfg := filepath.Join(gameDir, "WTF", "Config.wtf")
 	if !exists(cfg) {
 		locale := m.Locale
 		if locale == "" {
@@ -365,9 +365,9 @@ func setupRetail(dir string, m *Manifest, clearCache bool) error {
 	}
 	setConfigWtf(cfg, "portal", m.Portal)
 	if clearCache {
-		os.RemoveAll(filepath.Join(game, "Cache"))
+		os.RemoveAll(filepath.Join(gameDir, "Cache"))
 	}
-	lnk := retailShortcut()
+	lnk := gameShortcut()
 	if lnk == "" {
 		return errors.New("bureau introuvable")
 	}
