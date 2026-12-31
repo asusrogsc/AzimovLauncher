@@ -25,7 +25,7 @@ func TestInstallAndCheck(t *testing.T) {
 	for i := range files["Data/frFR/a b.MPQ"] {
 		files["Data/frFR/a b.MPQ"][i] = byte(i * 7)
 	}
-	m := Manifest{Name: "t", Version: "1", Exe: "Azimov1.0.exe", Realmlist: "127.0.0.1", Locale: "frFR", Base: "client/"}
+	m := Manifest{Name: "t", Version: "1", Exe: "Azimov1.0.exe", Locale: "frFR", Base: "client/"}
 	for p, b := range files {
 		h := md5.Sum(b)
 		m.Files = append(m.Files, FileEntry{P: p, S: int64(len(b)), H: hex.EncodeToString(h[:])})
@@ -43,7 +43,7 @@ func TestInstallAndCheck(t *testing.T) {
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
-	g := &Game{ID: "cata", ManifestURL: srv.URL + "/launcher/manifest.json"}
+	g := &Game{ManifestURL: srv.URL + "/launcher/manifest.json"}
 	dir := t.TempDir()
 	os.Setenv("APPDATA", t.TempDir())
 	e := NewEngine(g, nil)

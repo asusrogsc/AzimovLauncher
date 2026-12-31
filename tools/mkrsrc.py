@@ -61,12 +61,12 @@ def version_resource():
     ms, ls = (v[0] << 16) | v[1], (v[2] << 16) | v[3]
     ffi = struct.pack("<13I", 0xFEEF04BD, 0x00010000, ms, ls, ms, ls, 0x3F, 0, 0x4, 0x1, 0, 0, 0)
     strings = [vs_string(k, val) for k, val in (
-        ("CompanyName", "Azimov Online"),
-        ("FileDescription", "Azimov Online Launcher"),
+        ("CompanyName", "Azimov Retail"),
+        ("FileDescription", "Azimov Retail Launcher"),
         ("FileVersion", vs),
         ("InternalName", "AzimovLauncher"),
         ("OriginalFilename", "AzimovLauncher.exe"),
-        ("ProductName", "Azimov Online"),
+        ("ProductName", "Azimov Retail"),
         ("ProductVersion", vs),
     )]
     st = vs_block("040C04B0", strings)

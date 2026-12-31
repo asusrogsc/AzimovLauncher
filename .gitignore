@@ -2,3 +2,4 @@
 *.exe.old
 *.exe.new
 /launcher.ini
+/manifest.json

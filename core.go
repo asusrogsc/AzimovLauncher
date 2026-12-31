@@ -23,8 +23,8 @@ import (
 	"time"
 )
 
-// Version du launcher : doit suivre $LAUNCHER_VERSION de generer_manifest.php.
-const AppVersion = "1.4.1"
+// Version du launcher : à publier avec tools/publier.py.
+const AppVersion = "1.5.0"
 
 const (
 	downloadWorkers = 3
@@ -39,7 +39,7 @@ type FileEntry struct {
 	P string `json:"p"`           // chemin relatif (avec /)
 	S int64  `json:"s"`           // taille
 	H string `json:"h"`           // MD5
-	V int    `json:"v,omitempty"` // 1 = fichier de données que le client retail modifie en jouant (voir retail.go)
+	V int    `json:"v,omitempty"` // 1 = fichier de données que le client modifie en jouant (voir retail.go)
 }
 
 type LauncherInfo struct {
@@ -50,18 +50,16 @@ type LauncherInfo struct {
 }
 
 type Manifest struct {
-	Name      string        `json:"name"`
-	Version   string        `json:"version"`
-	Exe       string        `json:"exe"`
-	Realmlist string        `json:"realmlist"`
-	Portal    string        `json:"portal"` // retail : SET portal
-	Build     string        `json:"build"`  // retail : version exacte du client
-	Locale    string        `json:"locale"`
-	Base      string        `json:"base"`
-	Total     int64         `json:"total"`
-	Delete    []string      `json:"delete"`
-	Launcher  *LauncherInfo `json:"launcher"`
-	Files     []FileEntry   `json:"files"`
+	Name    string      `json:"name"`
+	Version string      `json:"version"`
+	Exe     string      `json:"exe"`
+	Portal  string      `json:"portal"` // SET portal
+	Build   string      `json:"build"`  // version exacte du client
+	Locale  string      `json:"locale"`
+	Base    string      `json:"base"`
+	Total   int64       `json:"total"`
+	Delete  []string    `json:"delete"`
+	Files   []FileEntry `json:"files"`
 }
 
 type NewsItem struct {
@@ -71,17 +69,16 @@ type NewsItem struct {
 }
 
 type ServerInfo struct {
-	Server    string     `json:"server"`
-	Realm     string     `json:"realm"`
-	Auth      bool       `json:"auth"`
-	World     bool       `json:"world"`
-	Online    *int       `json:"online"`
-	Realmlist string     `json:"realmlist"`
-	Site      string     `json:"site"`
-	Register  string     `json:"register"`
-	Vote      string     `json:"vote"`
-	Discord   string     `json:"discord"`
-	News      []NewsItem `json:"news"`
+	Server   string     `json:"server"`
+	Realm    string     `json:"realm"`
+	Auth     bool       `json:"auth"`
+	World    bool       `json:"world"`
+	Online   *int       `json:"online"`
+	Site     string     `json:"site"`
+	Register string     `json:"register"`
+	Vote     string     `json:"vote"`
+	Discord  string     `json:"discord"`
+	News     []NewsItem `json:"news"`
 }
 
 type stateEntry struct {
@@ -244,7 +241,6 @@ type Snapshot struct {
 
 type Engine struct {
 	game     *Game
-	others   []*Engine // moteurs des autres jeux
 	mu       sync.Mutex
 	snap     Snapshot
 	manifest *Manifest
@@ -260,22 +256,6 @@ func NewEngine(g *Game, notify func()) *Engine {
 	e.snap.Settings = e.settings
 	e.snap.Progress = -1
 	return e
-}
-
-// Un moteur par jeu ; chacun connaît les autres (dossiers distincts, téléchargements en cours).
-func newEngines(notify func(), games ...*Game) []*Engine {
-	var all []*Engine
-	for _, g := range games {
-		all = append(all, NewEngine(g, notify))
-	}
-	for _, e := range all {
-		for _, o := range all {
-			if o != e {
-				e.others = append(e.others, o)
-			}
-		}
-	}
-	return all
 }
 
 func (e *Engine) Snapshot() Snapshot {
@@ -313,8 +293,8 @@ func (e *Engine) link(fixed string, api func(*ServerInfo) string, page string) s
 	if e.server != nil && api(e.server) != "" {
 		return api(e.server)
 	}
-	if page == "" || e.game.Retail {
-		return "" // les pages par défaut du site concernent les comptes Cataclysm
+	if page == "" {
+		return ""
 	}
 	return strings.TrimRight(e.game.SiteURL, "/") + page
 }
@@ -352,7 +332,7 @@ func (e *Engine) StartServerInfo() {
 			} else {
 				e.mu.Lock()
 				if e.server == nil {
-					e.server = &ServerInfo{Realm: e.game.Realm}
+					e.server = &ServerInfo{Realm: e.game.Name}
 				} else {
 					e.server.Auth, e.server.World = false, false
 				}
@@ -375,10 +355,13 @@ func (e *Engine) refresh(fullCheck bool) {
 	e.set(func(s *Snapshot) {
 		s.Phase, s.Status, s.Detail, s.Busy, s.Progress = PhaseConnecting, "Connexion au serveur de mise à jour…", "", true, -1
 	})
+	if li := e.newLauncher(); li != nil && e.selfUpdate(li) {
+		return
+	}
 	var m Manifest
 	if err := getJSON(e.game.ManifestURL, &m); err != nil {
-		if he, ok := err.(httpError); ok && he == 404 && e.game.Retail {
-			e.fail("Le client " + e.game.Name + " n'est pas encore disponible au téléchargement.")
+		if he, ok := err.(httpError); ok && he == 404 {
+			e.fail("Le client du jeu n'est pas encore disponible au téléchargement.")
 			return
 		}
 		e.fail("Serveur de mise à jour injoignable. Réessaie plus tard.")
@@ -388,24 +371,7 @@ func (e *Engine) refresh(fullCheck bool) {
 	e.manifest = &m
 	e.mu.Unlock()
 
-	if m.Launcher != nil && m.Launcher.URL != "" && versionGreater(m.Launcher.Version, AppVersion) && !e.otherBusy() {
-		if h, _ := md5File(selfPath(), nil); !strings.EqualFold(h, m.Launcher.H) {
-			if e.selfUpdate(&m) {
-				return
-			}
-		}
-	}
 	e.check(&m, fullCheck)
-}
-
-// Un autre jeu est en cours de téléchargement : la mise à jour du launcher attendra le prochain démarrage.
-func (e *Engine) otherBusy() bool {
-	for _, o := range e.others {
-		if o.Snapshot().Phase == PhaseDownloading {
-			return true
-		}
-	}
-	return false
 }
 
 func (e *Engine) gameDir() string {
@@ -439,11 +405,11 @@ func (e *Engine) check(m *Manifest, fullCheck bool) {
 	dir := e.gameDir()
 	st := loadState(dir)
 	list, ready := m.Files, "" // ready : précision affichée quand tout est à jour
-	if e.game.Retail && ownClient(dir, m, st) {
+	if ownClient(dir, m, st) {
 		list = gameFiles(m.Files)
 		ready = "Ton client " + m.Build + " déjà installé est utilisé tel quel."
 	}
-	if e.game.Retail && removeOldMods(dir, m.Files, st) {
+	if removeOldMods(dir, m.Files, st) {
 		saveState(dir, st)
 	}
 	if fullCheck {
@@ -544,10 +510,8 @@ func (e *Engine) check(m *Manifest, fullCheck bool) {
 
 	switch {
 	case len(missing) == 0:
-		if e.game.Retail {
-			if err := refreshShortcut(retailShortcut(), dir, m); err != nil {
-				ready = "Raccourci du bureau à refaire : clique sur le bouton pour le recréer."
-			}
+		if err := refreshShortcut(gameShortcut(), dir, m); err != nil {
+			ready = "Raccourci du bureau à refaire : clique sur le bouton pour le recréer."
 		}
 		e.set(func(s *Snapshot) {
 			s.Phase, s.Status, s.Detail, s.Busy, s.Progress, s.ToDownload = PhaseReady, "Le jeu est à jour. Bon jeu !", ready, false, 1, 0
@@ -588,7 +552,7 @@ func (e *Engine) SetGameDir(dir string) {
 	e.settings.GameDir = dir
 	s := e.settings
 	e.mu.Unlock()
-	saveSettings(e.game, s)
+	saveSettings(s)
 	go e.refresh(false)
 }
 
@@ -597,7 +561,7 @@ func (e *Engine) SetClearCache(v bool) {
 	e.settings.ClearCache = v
 	s := e.settings
 	e.mu.Unlock()
-	saveSettings(e.game, s)
+	saveSettings(s)
 	if e.notify != nil {
 		e.notify()
 	}
@@ -890,42 +854,15 @@ func downloadOnce(ctx context.Context, u, part string, f FileEntry, done *int64)
 	return nil
 }
 
-// ---------------------------------------------------------------- lancement
+// ---------------------------------------------------------------- réglage du jeu
 
+// Règle le jeu et crée le raccourci du bureau.
 func (e *Engine) Launch() error {
-	e.mu.Lock()
-	m := e.manifest
-	s := e.settings
-	e.mu.Unlock()
-	if m == nil {
+	s := e.Snapshot()
+	if s.Manifest == nil {
 		return errors.New("manifeste absent")
 	}
-	dir := s.GameDir
-	if e.game.Retail {
-		return setupRetail(dir, m, s.ClearCache)
-	}
-	realm := m.Realmlist
-	locale := m.Locale
-	if locale == "" {
-		locale = "frFR"
-	}
-	// realmlist.wtf
-	rl := filepath.Join(dir, "Data", locale, "realmlist.wtf")
-	os.MkdirAll(filepath.Dir(rl), 0o755)
-	os.WriteFile(rl, []byte("set realmlist "+realm+"\r\nset patchlist "+realm+"\r\n"), 0o644)
-	// WTF\Config.wtf : SET realmList "..."
-	setConfigWtf(filepath.Join(dir, "WTF", "Config.wtf"), "realmList", realm)
-	if s.ClearCache {
-		os.RemoveAll(filepath.Join(dir, "Cache"))
-	}
-	exe := filepath.Join(dir, filepath.FromSlash(m.Exe))
-	cmd := exec.Command(exe)
-	cmd.Dir = dir
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	cmd.Process.Release()
-	return nil
+	return setupGame(s.Settings.GameDir, s.Manifest, s.Settings.ClearCache)
 }
 
 func setConfigWtf(p, key, value string) {
@@ -959,25 +896,40 @@ func selfPath() string {
 	return p
 }
 
+// Version plus récente publiée sur le serveur, nil s'il n'y en a pas. Le fichier est launcher/manifest.json :
+// les launchers 1.4.1 et avant, qui avaient aussi l'onglet Cataclysm, y lisent leur mise à jour.
+func (e *Engine) newLauncher() *LauncherInfo {
+	var v struct {
+		Launcher *LauncherInfo `json:"launcher"`
+	}
+	if getJSON(e.game.LauncherURL, &v) != nil || v.Launcher == nil || v.Launcher.URL == "" || !versionGreater(v.Launcher.Version, AppVersion) {
+		return nil
+	}
+	if h, _ := md5File(selfPath(), nil); strings.EqualFold(h, v.Launcher.H) {
+		return nil
+	}
+	return v.Launcher
+}
+
 // Télécharge le nouveau launcher, remplace l'exe et le relance. true = le launcher va redémarrer.
-func (e *Engine) selfUpdate(m *Manifest) bool {
+func (e *Engine) selfUpdate(li *LauncherInfo) bool {
 	e.set(func(s *Snapshot) {
-		s.Phase, s.Status, s.Detail, s.Busy, s.Progress = PhaseSelfUpdate, "Mise à jour du launcher ("+m.Launcher.Version+")…", "", true, -1
+		s.Phase, s.Status, s.Detail, s.Busy, s.Progress = PhaseSelfUpdate, "Mise à jour du launcher ("+li.Version+")…", "", true, -1
 	})
 	self := selfPath()
-	u, err := url.Parse(e.game.ManifestURL)
+	u, err := url.Parse(e.game.LauncherURL)
 	if err != nil {
 		return false
 	}
-	u.Path = path.Join(path.Dir(u.Path), m.Launcher.URL)
+	u.Path = path.Join(path.Dir(u.Path), li.URL)
 	tmp := self + ".new"
 	os.Remove(tmp)
 	var done int64
-	if err := downloadOnce(context.Background(), u.String(), tmp, FileEntry{P: m.Launcher.URL, S: m.Launcher.S, H: m.Launcher.H}, &done); err != nil {
+	if err := downloadOnce(context.Background(), u.String(), tmp, FileEntry{P: li.URL, S: li.S, H: li.H}, &done); err != nil {
 		os.Remove(tmp)
 		return false
 	}
-	if h, _ := md5File(tmp, nil); !strings.EqualFold(h, m.Launcher.H) {
+	if h, _ := md5File(tmp, nil); !strings.EqualFold(h, li.H) {
 		os.Remove(tmp)
 		return false
 	}
